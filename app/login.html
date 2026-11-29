@@ -126,7 +126,15 @@
       })
       .catch(function (e) {
         box.innerHTML = '<span class="ph">加载失败</span>';
-        setStatus(e.message || '获取二维码失败', 'err');
+        // fetch 在网络层失败时 e.message 是英文 "Failed to fetch"，看不出原因。
+        // 最常见是本地服务没启动（或依赖没装导致服务起不来），给可操作的提示。
+        var msg = String(e && e.message || e || '');
+        if (msg.indexOf('Failed to fetch') !== -1 || msg.indexOf('NetworkError') !== -1) {
+          setStatus('连不上本地服务。请确认 start.bat 窗口还开着、依赖已安装（node_modules 目录存在）；' +
+            '若窗口显示报错，先执行 npm install 再重新启动。', 'err');
+        } else {
+          setStatus(msg || '获取二维码失败', 'err');
+        }
         btn.hidden = false;
       });
   }
@@ -177,7 +185,12 @@
         setTimeout(function () { location.href = '/'; }, 700);
       })
       .catch(function (e) {
-        setStatus(e.message || '登录失败', 'err');
+        var msg = String(e && e.message || e || '');
+        if (msg.indexOf('Failed to fetch') !== -1 || msg.indexOf('NetworkError') !== -1) {
+          setStatus('连不上本地服务，请确认服务窗口还开着。', 'err');
+        } else {
+          setStatus(msg || '登录失败', 'err');
+        }
         b.disabled = false;
       });
   });
