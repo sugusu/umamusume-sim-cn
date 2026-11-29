@@ -4,7 +4,8 @@ title 赛马娘简中模拟跑
 
 cd /d "%~dp0"
 
-if not exist node_modules\esbuild (
+rem 判断运行必需的包，不要用 esbuild（它只是 devDependencies，可能没装）
+if not exist node_modules\qrcode-generator (
   echo 首次运行，正在安装依赖...
   npm install
   if errorlevel 1 goto :fail
