@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 · 赛马娘真跑</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    padding: 24px; background: #f4f6f9; color: #1c1f23;
+    font-family: "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  }
+  .wrap { width: 100%; max-width: 420px; }
+  .card {
+    background: #fff; border-radius: 18px; padding: 28px 26px 22px;
+    box-shadow: 0 8px 32px rgba(20, 25, 40, .08);
+  }
+  h1 { font-size: 19px; margin: 0 0 6px; font-weight: 650; letter-spacing: .2px; }
+  .sub { font-size: 13px; color: #7a828e; margin: 0 0 20px; line-height: 1.6; }
+  .qrbox {
+    display: flex; align-items: center; justify-content: center;
+    width: 236px; height: 236px; margin: 0 auto 14px;
+    border-radius: 12px; background: #fafbfc; border: 1px solid #eceff3;
+    position: relative; overflow: hidden;
+  }
+  .qrbox svg { width: 216px; height: 216px; display: block; }
+  .qrbox .ph { font-size: 13px; color: #9aa1ab; }
+  .mask {
+    position: absolute; inset: 0; background: rgba(255,255,255,.94);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 10px; font-size: 13px; color: #5b6470;
+  }
+  .mask.hide { display: none; }
+  .status { text-align: center; font-size: 13.5px; color: #5b6470; min-height: 20px; margin-bottom: 6px; }
+  .status.ok { color: #16a34a; font-weight: 600; }
+  .status.warn { color: #d97706; }
+  .status.err { color: #dc2626; }
+  button {
+    font: inherit; cursor: pointer; border-radius: 9px; border: 1px solid #e3e7ee;
+    background: #fff; color: #35404e; padding: 8px 14px; transition: .15s;
+  }
+  button:hover:not(:disabled) { border-color: #c8d0dc; background: #fafbfc; }
+  button.primary { background: #2f6df6; border-color: #2f6df6; color: #fff; }
+  button.primary:hover:not(:disabled) { background: #255fd8; border-color: #255fd8; }
+  button:disabled { opacity: .55; cursor: default; }
+  .center { text-align: center; }
+  details { margin-top: 18px; border-top: 1px solid #f0f2f5; padding-top: 14px; }
+  summary { cursor: pointer; font-size: 13px; color: #7a828e; outline: none; }
+  summary::marker { color: #b9c0ca; }
+  .form { margin-top: 12px; display: flex; flex-direction: column; gap: 9px; }
+  label { font-size: 12.5px; color: #6b7280; }
+  input, textarea {
+    font: inherit; font-size: 13px; width: 100%; padding: 8px 10px;
+    border: 1px solid #e3e7ee; border-radius: 8px; background: #fcfdfe; color: #1c1f23;
+    resize: vertical;
+  }
+  input:focus, textarea:focus { outline: none; border-color: #9db9f7; background: #fff; }
+  .tip { font-size: 12px; color: #98a1ad; line-height: 1.7; margin-top: 14px; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>用你的 B 站账号登录</h1>
+    <p class="sub">真跑要连游戏服务器，必须用你自己的账号。凭据只保存在本机，不会上传到任何地方。</p>
+
+    <div class="qrbox" id="qrbox"><span class="ph">二维码加载中…</span></div>
+    <div class="status" id="status">正在获取二维码…</div>
+    <div class="center"><button id="refresh" hidden>刷新二维码</button></div>
+
+    <details>
+      <summary>手机不方便扫码？用 Cookie 登录</summary>
+      <div class="form">
+        <label>SESSDATA</label>
+        <textarea id="sessdata" rows="2" placeholder="从浏览器开发者工具复制"></textarea>
+        <label>bili_jct（CSRF token）</label>
+        <input id="csrf" placeholder="从浏览器开发者工具复制">
+        <div class="row"><button id="cookieLogin" class="primary">用 Cookie 登录</button></div>
+        <div class="tip">获取方法：浏览器登录 bilibili.com → F12 → Application → Cookies → 复制 SESSDATA 与 bili_jct 的值。</div>
+      </div>
+    </details>
+
+    <div class="tip">
+      扫码后需要在手机上点「确认登录」。<br>
+      游戏账号如果开了登录保护，可能会要求短信验证，那种情况只能用 Cookie 方式。
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  var box = document.getElementById('qrbox');
+  var st = document.getElementById('status');
+  var btn = document.getElementById('refresh');
+  var timer = null, authCode = null, stopped = false;
+
+  function setStatus(text, cls) {
+    st.textContent = text;
+    st.className = 'status' + (cls ? ' ' + cls : '');
+  }
+
+  function stop() {
+    stopped = true;
+    if (timer) { clearInterval(timer); timer = null; }
+  }
+
+  function loadQr() {
+    stopped = false;
+    if (timer) { clearInterval(timer); timer = null; }
+    btn.hidden = true;
+    box.innerHTML = '<span class="ph">二维码加载中…</span>';
+    setStatus('正在获取二维码…', '');
+
+    fetch('/api/login/qr', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j.ok) throw new Error(j.error || '获取二维码失败');
+        authCode = j.authCode;
+        box.innerHTML = j.svg;
+        setStatus('请用 B 站手机客户端扫码', '');
+        poll();
+        timer = setInterval(poll, 2200);
+      })
+      .catch(function (e) {
+        box.innerHTML = '<span class="ph">加载失败</span>';
+        setStatus(e.message || '获取二维码失败', 'err');
+        btn.hidden = false;
+      });
+  }
+
+  function poll() {
+    if (stopped || !authCode) return;
+    fetch('/api/login/poll?code=' + encodeURIComponent(authCode), { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j.ok) { setStatus(j.error || '轮询失败', 'err'); return; }
+        if (j.status === 'ok') {
+          stop();
+          setStatus('登录成功，正在进入…', 'ok');
+          setTimeout(function () { location.href = '/'; }, 700);
+          return;
+        }
+        if (j.status === 'scanned') { setStatus(j.message || '已扫码，请在手机上确认', 'warn'); return; }
+        if (j.status === 'expired') {
+          stop();
+          setStatus('二维码已失效', 'warn');
+          btn.hidden = false;
+          return;
+        }
+        // pending
+        if (j.message && j.message.indexOf('等待') === -1) setStatus(j.message, '');
+      })
+      .catch(function () { /* 网络抖动，下一轮再说 */ });
+  }
+
+  btn.addEventListener('click', loadQr);
+
+  document.getElementById('cookieLogin').addEventListener('click', function () {
+    var sess = document.getElementById('sessdata').value.trim();
+    var csrf = document.getElementById('csrf').value.trim();
+    if (!sess || !csrf) { setStatus('SESSDATA 和 bili_jct 都要填', 'err'); return; }
+    var b = this;
+    b.disabled = true;
+    setStatus('正在用 Cookie 登录…', '');
+    fetch('/api/login/cookie', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ SESSDATA: sess, bili_jct: csrf }),
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j.ok) throw new Error(j.error || '登录失败');
+        setStatus('登录成功，正在进入…', 'ok');
+        setTimeout(function () { location.href = '/'; }, 700);
+      })
+      .catch(function (e) {
+        setStatus(e.message || '登录失败', 'err');
+        b.disabled = false;
+      });
+  });
+
+  loadQr();
+})();
+</script>
+</body>
+</html>

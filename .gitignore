@@ -1,0 +1,13 @@
+node_modules/
+.uma/
+data/runs/
+data/replays/
+data/icons/
+data/stats.json
+data/npcfill-probe.json
+out/
+logs/
+_dl/
+_tmp/
+*.log
+.DS_Store

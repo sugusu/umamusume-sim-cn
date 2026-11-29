@@ -1,0 +1,849 @@
+[
+ {
+  "id": 10101,
+  "distance": 1200,
+  "surface": 1,
+  "track": 10001,
+  "turn": 1
+ },
+ {
+  "id": 10102,
+  "distance": 1500,
+  "surface": 1,
+  "track": 10001,
+  "turn": 1
+ },
+ {
+  "id": 10103,
+  "distance": 1800,
+  "surface": 1,
+  "track": 10001,
+  "turn": 1
+ },
+ {
+  "id": 10104,
+  "distance": 2000,
+  "surface": 1,
+  "track": 10001,
+  "turn": 1
+ },
+ {
+  "id": 10105,
+  "distance": 2600,
+  "surface": 1,
+  "track": 10001,
+  "turn": 1
+ },
+ {
+  "id": 10106,
+  "distance": 1000,
+  "surface": 2,
+  "track": 10001,
+  "turn": 1
+ },
+ {
+  "id": 10107,
+  "distance": 1700,
+  "surface": 2,
+  "track": 10001,
+  "turn": 1
+ },
+ {
+  "id": 10108,
+  "distance": 2400,
+  "surface": 2,
+  "track": 10001,
+  "turn": 1
+ },
+ {
+  "id": 10201,
+  "distance": 1000,
+  "surface": 1,
+  "track": 10002,
+  "turn": 1
+ },
+ {
+  "id": 10202,
+  "distance": 1200,
+  "surface": 1,
+  "track": 10002,
+  "turn": 1
+ },
+ {
+  "id": 10203,
+  "distance": 1800,
+  "surface": 1,
+  "track": 10002,
+  "turn": 1
+ },
+ {
+  "id": 10204,
+  "distance": 2000,
+  "surface": 1,
+  "track": 10002,
+  "turn": 1
+ },
+ {
+  "id": 10205,
+  "distance": 2600,
+  "surface": 1,
+  "track": 10002,
+  "turn": 1
+ },
+ {
+  "id": 10206,
+  "distance": 1000,
+  "surface": 2,
+  "track": 10002,
+  "turn": 1
+ },
+ {
+  "id": 10207,
+  "distance": 1700,
+  "surface": 2,
+  "track": 10002,
+  "turn": 1
+ },
+ {
+  "id": 10208,
+  "distance": 2400,
+  "surface": 2,
+  "track": 10002,
+  "turn": 1
+ },
+ {
+  "id": 10301,
+  "distance": 1000,
+  "surface": 1,
+  "track": 10003,
+  "turn": 4
+ },
+ {
+  "id": 10302,
+  "distance": 1200,
+  "surface": 1,
+  "track": 10003,
+  "turn": 2
+ },
+ {
+  "id": 10303,
+  "distance": 1400,
+  "surface": 1,
+  "track": 10003,
+  "turn": 2
+ },
+ {
+  "id": 10304,
+  "distance": 1600,
+  "surface": 1,
+  "track": 10003,
+  "turn": 2
+ },
+ {
+  "id": 10305,
+  "distance": 1800,
+  "surface": 1,
+  "track": 10003,
+  "turn": 2
+ },
+ {
+  "id": 10306,
+  "distance": 2000,
+  "surface": 1,
+  "track": 10003,
+  "turn": 2
+ },
+ {
+  "id": 10307,
+  "distance": 2000,
+  "surface": 1,
+  "track": 10003,
+  "turn": 2
+ },
+ {
+  "id": 10308,
+  "distance": 2200,
+  "surface": 1,
+  "track": 10003,
+  "turn": 2
+ },
+ {
+  "id": 10309,
+  "distance": 2400,
+  "surface": 1,
+  "track": 10003,
+  "turn": 2
+ },
+ {
+  "id": 10310,
+  "distance": 1200,
+  "surface": 2,
+  "track": 10003,
+  "turn": 2
+ },
+ {
+  "id": 10311,
+  "distance": 1800,
+  "surface": 2,
+  "track": 10003,
+  "turn": 2
+ },
+ {
+  "id": 10312,
+  "distance": 2500,
+  "surface": 2,
+  "track": 10003,
+  "turn": 2
+ },
+ {
+  "id": 10401,
+  "distance": 1200,
+  "surface": 1,
+  "track": 10004,
+  "turn": 1
+ },
+ {
+  "id": 10402,
+  "distance": 1800,
+  "surface": 1,
+  "track": 10004,
+  "turn": 1
+ },
+ {
+  "id": 10403,
+  "distance": 2000,
+  "surface": 1,
+  "track": 10004,
+  "turn": 1
+ },
+ {
+  "id": 10404,
+  "distance": 2600,
+  "surface": 1,
+  "track": 10004,
+  "turn": 1
+ },
+ {
+  "id": 10405,
+  "distance": 1150,
+  "surface": 2,
+  "track": 10004,
+  "turn": 1
+ },
+ {
+  "id": 10406,
+  "distance": 1700,
+  "surface": 2,
+  "track": 10004,
+  "turn": 1
+ },
+ {
+  "id": 10407,
+  "distance": 2400,
+  "surface": 2,
+  "track": 10004,
+  "turn": 1
+ },
+ {
+  "id": 10501,
+  "distance": 1200,
+  "surface": 1,
+  "track": 10005,
+  "turn": 1
+ },
+ {
+  "id": 10502,
+  "distance": 1600,
+  "surface": 1,
+  "track": 10005,
+  "turn": 1
+ },
+ {
+  "id": 10503,
+  "distance": 1800,
+  "surface": 1,
+  "track": 10005,
+  "turn": 1
+ },
+ {
+  "id": 10504,
+  "distance": 2000,
+  "surface": 1,
+  "track": 10005,
+  "turn": 1
+ },
+ {
+  "id": 10505,
+  "distance": 2200,
+  "surface": 1,
+  "track": 10005,
+  "turn": 1
+ },
+ {
+  "id": 10506,
+  "distance": 2500,
+  "surface": 1,
+  "track": 10005,
+  "turn": 1
+ },
+ {
+  "id": 10507,
+  "distance": 3600,
+  "surface": 1,
+  "track": 10005,
+  "turn": 1
+ },
+ {
+  "id": 10508,
+  "distance": 1200,
+  "surface": 2,
+  "track": 10005,
+  "turn": 1
+ },
+ {
+  "id": 10509,
+  "distance": 1800,
+  "surface": 2,
+  "track": 10005,
+  "turn": 1
+ },
+ {
+  "id": 10510,
+  "distance": 2400,
+  "surface": 2,
+  "track": 10005,
+  "turn": 1
+ },
+ {
+  "id": 10511,
+  "distance": 2500,
+  "surface": 2,
+  "track": 10005,
+  "turn": 1
+ },
+ {
+  "id": 10601,
+  "distance": 1400,
+  "surface": 1,
+  "track": 10006,
+  "turn": 2
+ },
+ {
+  "id": 10602,
+  "distance": 1600,
+  "surface": 1,
+  "track": 10006,
+  "turn": 2
+ },
+ {
+  "id": 10603,
+  "distance": 1800,
+  "surface": 1,
+  "track": 10006,
+  "turn": 2
+ },
+ {
+  "id": 10604,
+  "distance": 2000,
+  "surface": 1,
+  "track": 10006,
+  "turn": 2
+ },
+ {
+  "id": 10605,
+  "distance": 2300,
+  "surface": 1,
+  "track": 10006,
+  "turn": 2
+ },
+ {
+  "id": 10606,
+  "distance": 2400,
+  "surface": 1,
+  "track": 10006,
+  "turn": 2
+ },
+ {
+  "id": 10607,
+  "distance": 2500,
+  "surface": 1,
+  "track": 10006,
+  "turn": 2
+ },
+ {
+  "id": 10608,
+  "distance": 3400,
+  "surface": 1,
+  "track": 10006,
+  "turn": 2
+ },
+ {
+  "id": 10609,
+  "distance": 1300,
+  "surface": 2,
+  "track": 10006,
+  "turn": 2
+ },
+ {
+  "id": 10610,
+  "distance": 1400,
+  "surface": 2,
+  "track": 10006,
+  "turn": 2
+ },
+ {
+  "id": 10611,
+  "distance": 1600,
+  "surface": 2,
+  "track": 10006,
+  "turn": 2
+ },
+ {
+  "id": 10612,
+  "distance": 2100,
+  "surface": 2,
+  "track": 10006,
+  "turn": 2
+ },
+ {
+  "id": 10613,
+  "distance": 2400,
+  "surface": 2,
+  "track": 10006,
+  "turn": 2
+ },
+ {
+  "id": 10701,
+  "distance": 1200,
+  "surface": 1,
+  "track": 10007,
+  "turn": 2
+ },
+ {
+  "id": 10702,
+  "distance": 1400,
+  "surface": 1,
+  "track": 10007,
+  "turn": 2
+ },
+ {
+  "id": 10703,
+  "distance": 1600,
+  "surface": 1,
+  "track": 10007,
+  "turn": 2
+ },
+ {
+  "id": 10704,
+  "distance": 2000,
+  "surface": 1,
+  "track": 10007,
+  "turn": 2
+ },
+ {
+  "id": 10705,
+  "distance": 2200,
+  "surface": 1,
+  "track": 10007,
+  "turn": 2
+ },
+ {
+  "id": 10706,
+  "distance": 1200,
+  "surface": 2,
+  "track": 10007,
+  "turn": 2
+ },
+ {
+  "id": 10707,
+  "distance": 1400,
+  "surface": 2,
+  "track": 10007,
+  "turn": 2
+ },
+ {
+  "id": 10708,
+  "distance": 1800,
+  "surface": 2,
+  "track": 10007,
+  "turn": 2
+ },
+ {
+  "id": 10709,
+  "distance": 1900,
+  "surface": 2,
+  "track": 10007,
+  "turn": 2
+ },
+ {
+  "id": 10801,
+  "distance": 1200,
+  "surface": 1,
+  "track": 10008,
+  "turn": 1
+ },
+ {
+  "id": 10802,
+  "distance": 1400,
+  "surface": 1,
+  "track": 10008,
+  "turn": 1
+ },
+ {
+  "id": 10803,
+  "distance": 1400,
+  "surface": 1,
+  "track": 10008,
+  "turn": 1
+ },
+ {
+  "id": 10804,
+  "distance": 1600,
+  "surface": 1,
+  "track": 10008,
+  "turn": 1
+ },
+ {
+  "id": 10805,
+  "distance": 1600,
+  "surface": 1,
+  "track": 10008,
+  "turn": 1
+ },
+ {
+  "id": 10806,
+  "distance": 1800,
+  "surface": 1,
+  "track": 10008,
+  "turn": 1
+ },
+ {
+  "id": 10807,
+  "distance": 2000,
+  "surface": 1,
+  "track": 10008,
+  "turn": 1
+ },
+ {
+  "id": 10808,
+  "distance": 2200,
+  "surface": 1,
+  "track": 10008,
+  "turn": 1
+ },
+ {
+  "id": 10809,
+  "distance": 2400,
+  "surface": 1,
+  "track": 10008,
+  "turn": 1
+ },
+ {
+  "id": 10810,
+  "distance": 3000,
+  "surface": 1,
+  "track": 10008,
+  "turn": 1
+ },
+ {
+  "id": 10811,
+  "distance": 3200,
+  "surface": 1,
+  "track": 10008,
+  "turn": 1
+ },
+ {
+  "id": 10812,
+  "distance": 1200,
+  "surface": 2,
+  "track": 10008,
+  "turn": 1
+ },
+ {
+  "id": 10813,
+  "distance": 1400,
+  "surface": 2,
+  "track": 10008,
+  "turn": 1
+ },
+ {
+  "id": 10814,
+  "distance": 1800,
+  "surface": 2,
+  "track": 10008,
+  "turn": 1
+ },
+ {
+  "id": 10815,
+  "distance": 1900,
+  "surface": 2,
+  "track": 10008,
+  "turn": 1
+ },
+ {
+  "id": 10901,
+  "distance": 1200,
+  "surface": 1,
+  "track": 10009,
+  "turn": 1
+ },
+ {
+  "id": 10902,
+  "distance": 1400,
+  "surface": 1,
+  "track": 10009,
+  "turn": 1
+ },
+ {
+  "id": 10903,
+  "distance": 1600,
+  "surface": 1,
+  "track": 10009,
+  "turn": 1
+ },
+ {
+  "id": 10904,
+  "distance": 1800,
+  "surface": 1,
+  "track": 10009,
+  "turn": 1
+ },
+ {
+  "id": 10905,
+  "distance": 2000,
+  "surface": 1,
+  "track": 10009,
+  "turn": 1
+ },
+ {
+  "id": 10906,
+  "distance": 2200,
+  "surface": 1,
+  "track": 10009,
+  "turn": 1
+ },
+ {
+  "id": 10907,
+  "distance": 2400,
+  "surface": 1,
+  "track": 10009,
+  "turn": 1
+ },
+ {
+  "id": 10908,
+  "distance": 2600,
+  "surface": 1,
+  "track": 10009,
+  "turn": 1
+ },
+ {
+  "id": 10909,
+  "distance": 3000,
+  "surface": 1,
+  "track": 10009,
+  "turn": 1
+ },
+ {
+  "id": 10910,
+  "distance": 1200,
+  "surface": 2,
+  "track": 10009,
+  "turn": 1
+ },
+ {
+  "id": 10911,
+  "distance": 1400,
+  "surface": 2,
+  "track": 10009,
+  "turn": 1
+ },
+ {
+  "id": 10912,
+  "distance": 1800,
+  "surface": 2,
+  "track": 10009,
+  "turn": 1
+ },
+ {
+  "id": 10913,
+  "distance": 2000,
+  "surface": 2,
+  "track": 10009,
+  "turn": 1
+ },
+ {
+  "id": 10914,
+  "distance": 3200,
+  "surface": 1,
+  "track": 10009,
+  "turn": 1
+ },
+ {
+  "id": 11001,
+  "distance": 1200,
+  "surface": 1,
+  "track": 10010,
+  "turn": 1
+ },
+ {
+  "id": 11002,
+  "distance": 1800,
+  "surface": 1,
+  "track": 10010,
+  "turn": 1
+ },
+ {
+  "id": 11003,
+  "distance": 2000,
+  "surface": 1,
+  "track": 10010,
+  "turn": 1
+ },
+ {
+  "id": 11004,
+  "distance": 2600,
+  "surface": 1,
+  "track": 10010,
+  "turn": 1
+ },
+ {
+  "id": 11005,
+  "distance": 1000,
+  "surface": 2,
+  "track": 10010,
+  "turn": 1
+ },
+ {
+  "id": 11006,
+  "distance": 1700,
+  "surface": 2,
+  "track": 10010,
+  "turn": 1
+ },
+ {
+  "id": 11007,
+  "distance": 2400,
+  "surface": 2,
+  "track": 10010,
+  "turn": 1
+ },
+ {
+  "id": 11101,
+  "distance": 1200,
+  "surface": 2,
+  "track": 10101,
+  "turn": 1
+ },
+ {
+  "id": 11102,
+  "distance": 1800,
+  "surface": 2,
+  "track": 10101,
+  "turn": 1
+ },
+ {
+  "id": 11103,
+  "distance": 2000,
+  "surface": 2,
+  "track": 10101,
+  "turn": 1
+ },
+ {
+  "id": 11203,
+  "distance": 2400,
+  "surface": 1,
+  "track": 10201,
+  "turn": 1
+ },
+ {
+  "id": 11301,
+  "distance": 1400,
+  "surface": 2,
+  "track": 10103,
+  "turn": 2
+ },
+ {
+  "id": 11302,
+  "distance": 1600,
+  "surface": 2,
+  "track": 10103,
+  "turn": 2
+ },
+ {
+  "id": 11303,
+  "distance": 2100,
+  "surface": 2,
+  "track": 10103,
+  "turn": 2
+ },
+ {
+  "id": 11401,
+  "distance": 1000,
+  "surface": 2,
+  "track": 10104,
+  "turn": 2
+ },
+ {
+  "id": 11402,
+  "distance": 1600,
+  "surface": 2,
+  "track": 10104,
+  "turn": 2
+ },
+ {
+  "id": 11403,
+  "distance": 1800,
+  "surface": 2,
+  "track": 10104,
+  "turn": 2
+ },
+ {
+  "id": 11404,
+  "distance": 2400,
+  "surface": 2,
+  "track": 10104,
+  "turn": 2
+ },
+ {
+  "id": 11501,
+  "distance": 1200,
+  "surface": 2,
+  "track": 10105,
+  "turn": 2
+ },
+ {
+  "id": 11502,
+  "distance": 1600,
+  "surface": 2,
+  "track": 10105,
+  "turn": 2
+ },
+ {
+  "id": 11503,
+  "distance": 1800,
+  "surface": 2,
+  "track": 10105,
+  "turn": 2
+ },
+ {
+  "id": 11504,
+  "distance": 2000,
+  "surface": 2,
+  "track": 10105,
+  "turn": 2
+ },
+ {
+  "id": 11605,
+  "distance": 2000,
+  "surface": 1,
+  "track": 10202,
+  "turn": 2
+ },
+ {
+  "id": 11612,
+  "distance": 2000,
+  "surface": 1,
+  "track": 10202,
+  "turn": 2
+ }
+]

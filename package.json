@@ -1,0 +1,16 @@
+{
+  "name": "umamusume-sim-cn",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "dependencies": {
+    "@msgpack/msgpack": "^3.1.3",
+    "qrcode-generator": "^2.0.4"
+  },
+  "description": "赛马娘简中模拟跑：本地模拟跑与练习赛结果解析",
+  "license": "GPL-3.0-or-later"
+}

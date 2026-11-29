@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>模拟跑 · 简中服</title>
+<style>/*CSS*/</style>
+</head>
+<body>
+
+<div class="top">
+  <div class="row">
+    <div class="logo"><i>跑</i>模拟跑<span class="tagline">简中服</span></div>
+    <div class="spacer"></div>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <div class="tabs" id="modeTabs">
+    <button data-m="real" class="on">练习赛</button>
+    <button data-m="sim">马身对比<small>非实测</small></button>
+  </div>
+
+  <div class="card">
+    <h2>赛道与条件</h2>
+    <div class="filters" id="trackChips"></div>
+    <div class="filters" id="bandChips"></div>
+    <select id="courseSel"></select>
+    <div class="course-meta" id="courseMeta"></div>
+    <div class="selects" style="margin-top:10px">
+      <div class="field"><label>马场状态</label>
+        <select id="groundSel">
+          <option value="good">良</option>
+          <option value="yielding">稍重</option>
+          <option value="soft">重</option>
+          <option value="heavy">不良</option>
+        </select>
+      </div>
+      <div class="field"><label>天气</label>
+        <select id="weatherSel">
+          <option value="sunny">晴</option>
+          <option value="cloudy">阴</option>
+          <option value="rainy">雨</option>
+          <option value="snowy">雪</option>
+        </select>
+      </div>
+      <div class="field"><label>季节</label>
+        <select id="seasonSel">
+          <option value="spring">春</option>
+          <option value="summer">夏</option>
+          <option value="autumn">秋</option>
+          <option value="winter">冬</option>
+        </select>
+      </div>
+      <div class="field"><label>干劲</label>
+        <select id="moodSel">
+          <option value="2">绝好调</option>
+          <option value="1">好调</option>
+          <option value="0">普通</option>
+          <option value="-1">不调</option>
+          <option value="-2">绝不调</option>
+        </select>
+      </div>
+    </div>
+    <label style="display:flex;align-items:center;gap:8px;margin-top:12px">
+      <input type="checkbox" id="laneLoss" checked style="width:16px;height:16px;flex:none;accent-color:#e8447f">
+      <span style="font-size:11.5px;font-weight:800;color:#6b7488">位置损耗补正</span>
+    </label>
+  </div>
+
+  <div class="card" id="idCard">
+    <h2>搭档 ID</h2>
+    <div class="numrow">
+      <span class="numlab">参赛人数</span>
+      <select id="numSel" class="numsel"></select>
+      <span class="numtip" id="numTip"></span>
+    </div>
+    <label style="display:flex;align-items:center;gap:8px;margin:2px 0 8px">
+      <input type="checkbox" id="npcFill" checked style="width:16px;height:16px;flex:none;accent-color:#e8447f">
+      <span style="font-size:11.5px;font-weight:800;color:#6b7488">人不够时由服务器补 NPC</span>
+    </label>
+    <label style="display:flex;align-items:center;gap:8px;margin:0 0 8px">
+      <input type="checkbox" id="rpOn" checked style="width:16px;height:16px;flex:none;accent-color:#e8447f">
+      <span style="font-size:11.5px;font-weight:800;color:#6b7488">开跑时录回放（3D 逐帧）</span>
+    </label>
+    <div class="numrow" id="rpNumRow" style="margin-bottom:10px">
+      <span class="numlab">保留</span>
+      <select id="rpNum" class="numsel" style="padding:5px 8px;font-size:12px">
+        <option value="1" selected>1 场</option>
+        <option value="3">3 场</option>
+        <option value="5">5 场</option>
+        <option value="10">10 场</option>
+      </select>
+      <span class="numtip">存在本站，不占游戏存档位</span>
+    </div>
+    <div class="idgrid" id="idGrid"></div>
+    <div class="idhint" id="idHint">搭档 ID 在游戏里拿：练习 → 发布练习码</div>
+    <div class="idrow">
+      <button class="idbtn" id="resolveBtn">读取马娘数据</button>
+      <button class="clearbtn" id="clearBtn" title="清空">清空</button>
+    </div>
+    <div class="idmsg" id="resolveMsg"></div>
+  </div>
+
+  <div class="card" id="umaCard" style="display:none">
+    <h2>参赛阵容<span class="hint" id="umaHint"></span></h2>
+    <div id="umaList"></div>
+    <div id="simTools">
+      <div class="idrow">
+        <input class="simcode" id="simCode" inputmode="numeric" maxlength="12" spellcheck="false"
+               placeholder="练习 ID，直接读真马">
+        <button class="idbtn" id="simAddCode" style="flex:none;padding:10px 14px">加进来</button>
+      </div>
+      <div class="idmsg" id="simMsg"></div>
+      <div class="idrow">
+        <button class="addbtn" id="addUma">＋ 手填一匹</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" id="resultCard" style="display:none">
+    <h2>结果<span class="hint" id="resHead"></span><button class="cpbtn" id="shareImg">存图</button><button class="cpbtn" id="copyRes">复制</button></h2>
+    <div id="roomBox"></div>
+    <table id="resTable"></table>
+    <div id="chartBox" style="margin-top:14px">
+      <div class="tagline" style="margin-bottom:4px">速度</div>
+      <canvas id="cvSpeed"></canvas>
+      <div class="tagline" style="margin:10px 0 4px">体力</div>
+      <canvas id="cvHp"></canvas>
+    </div>
+    <div id="firstRaceBox" style="display:none;margin-top:14px"></div>
+    <div id="npcBox" style="display:none;margin-top:14px"></div>
+    <div id="replayBox" style="display:none;margin-top:14px"></div>
+    <div id="skillBox" style="display:none;margin-top:14px"></div>
+    <div style="margin-top:12px" id="resDiag"></div>
+    <div class="tagline" style="margin-top:12px;line-height:1.6;display:none" id="resNote"></div>
+  </div>
+
+</div>
+
+<div class="runbar">
+  <div class="in">
+    <div class="samples" id="samples">
+      <button data-n="10">10 场</button>
+      <button data-n="30">30</button>
+      <button data-n="100" class="on">100</button>
+      <button data-n="300">300</button>
+    </div>
+    <button class="go" id="go">跑起来</button>
+  </div>
+  <div class="prog" id="prog" style="display:none"><i></i></div>
+</div>
+
+<div class="mask" id="cpMask">
+  <div class="sheet">
+    <div class="sh">
+      <h3>复制这几行<button id="cpClose">关掉</button></h3>
+    </div>
+    <div class="cpbody">
+      <textarea id="cpText" readonly></textarea>
+    </div>
+  </div>
+</div>
+
+<!-- 成绩图：手机上长按图片保存，桌面点下载 -->
+<div class="mask" id="shMask">
+  <div class="sheet sh-sheet">
+    <div class="sh">
+      <h3>成绩图<button id="shClose">关掉</button></h3>
+      <div class="tagline" style="margin-top:6px">长按图片存到相册，或点下面的下载</div>
+    </div>
+    <div class="shbody">
+      <img id="shImg" alt="成绩图">
+      <button class="idbtn" id="shSave">下载图片</button>
+    </div>
+  </div>
+</div>
+
+<div class="mask" id="mask">
+  <div class="sheet">
+    <div class="sh">
+      <h3>选择技能<button id="skClose">完成</button></h3>
+      <div style="margin-top:8px"><input type="text" id="skSearch" placeholder="搜技能名，比如 直线、弯道、冲刺"></div>
+      <div class="picked" id="skPicked" style="margin-top:8px"></div>
+    </div>
+    <div class="sbody" id="skList"></div>
+  </div>
+</div>
+
+<!-- 3D 回放浮层（整页占满，回放页自己带播放器） -->
+<div class="rpv" id="rpView" hidden>
+  <div class="rpv-box">
+    <iframe id="rpFrame" src="about:blank" title="赛道回放"></iframe>
+  </div>
+</div>
+
+<!-- 第 1 场回放（A 档：曲线动画）。默认隐藏，只有点了「看回放」才出现 -->
+<div class="rp" id="rpLayer" hidden>
+  <div class="rp-box">
+    <div class="rp-head">
+      <b>第 1 场回放</b>
+      <span class="rp-sub" id="rpSub"></span>
+      <button class="rp-x" id="rpClose" aria-label="关闭">×</button>
+    </div>
+    <div class="rp-wrap"><canvas id="rpCanvas"></canvas></div>
+    <div class="rp-ctrl">
+      <button class="rp-play" id="rpPlay">▶ 播放</button>
+      <input type="range" id="rpSeek" min="0" max="1000" value="0" step="1">
+      <span class="rp-time" id="rpTime">0.00s</span>
+    </div>
+    <div class="rp-legend" id="rpLegend"></div>
+  </div>
+</div>
+
+<script>/*DATA*/</script>
+<script>/*SIM*/</script>
+<script>/*APP*/</script>
+</body>
+</html>

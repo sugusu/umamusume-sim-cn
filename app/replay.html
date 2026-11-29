@@ -1,0 +1,1788 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>赛道回放</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; background:#070b10; color:#e6edf3; overflow-x:hidden; font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif; }
+  .wrap { max-width: 1000px; margin: 0 auto; padding: 12px; }
+  /* 画面按真实显示尺寸绘制（见 fitCanvas）：以前固定 1000×562 再整体缩到手机宽度，
+     420px 宽的屏上 13px 的字只剩 5px，名次条和技能日志等于看不见。 */
+  canvas { width:100%; display:block; border-radius:12px; background:#0d141c; aspect-ratio:16/9;
+           box-shadow:0 8px 40px rgba(0,0,0,.6); touch-action:manipulation; }
+  @media (max-width: 560px) {
+    /* 竖屏：画面撑满可用高度（焦距按宽度算，画高一点只是多看到天空/地面，不变形、不拉伸） */
+    .wrap { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; padding: 8px; }
+    .hd { flex: none; }
+    .bar { flex: none; }
+    canvas { aspect-ratio: auto; flex: 1 1 0%; min-height: 200px; height: auto; }
+    /* 滑块独占一行，否则它 flex:1 会把「跟随」按钮挤到容器外面去 */
+    .hd b { font-size: 13.5px; }
+    .hd span { font-size: 11px; }
+    #seek { order: -1; flex: 1 1 100%; min-width: 0; }
+    #clock { order: -1; }
+    .bar { gap: 6px; margin-top: 8px; }
+    .t { min-width: 0; flex: none; }
+  }
+  .bar { display:flex; gap:8px; align-items:center; margin-top:10px; flex-wrap:wrap; }
+  .hd { display:flex; align-items:baseline; gap:10px; padding:2px 2px 10px; flex-wrap:wrap; min-width:0; }
+  .hd b { font-size:15px; font-weight:800; letter-spacing:.02em; }
+  .hd span { font-size:12px; color:#8b98ab; }
+  .hd .x { margin-left:auto; }
+  .hd .x[hidden] { display:none; }
+  button { background:#1b2430; color:#e6edf3; border:1px solid #2d3949; border-radius:8px; padding:7px 14px; font-size:13px; cursor:pointer; transition:.15s; white-space:nowrap; flex:none; }
+  button:hover { background:#25303e; border-color:#3b4a5e; }
+  button.on { background:#1f5a3d; border-color:#2c7a53; }
+  input[type=range] { flex:1; min-width:160px; accent-color:#48a06e; }
+  .t { font-variant-numeric: tabular-nums; font-size:13px; color:#8b98ab; min-width:104px; text-align:right; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hd">
+    <b id="hdTitle">赛道回放</b>
+    <span id="hdSub"></span>
+    <button class="x" id="close" hidden>关闭</button>
+  </div>
+  <canvas id="cv" width="1000" height="562"></canvas>
+  <div class="bar">
+    <button id="play">▶ 播放</button>
+    <input id="seek" type="range" min="0" max="1000" value="0">
+    <span class="t" id="clock">0.0 / 0.0s</span>
+    <button id="fol" title="点画面里的马或底部名次条也能切换">跟随：马群</button>
+    <button id="cam" class="on">追尾</button>
+    <button id="rate">1x</button>
+  </div>
+</div>
+<script>
+const DATA = /*REPLAY_DATA*/;
+
+/* ============ 马主 / 评价（和结果表同一套口径） ============
+   结果表里重名的判定是「马名 + 马主」：一个人养了两只同名马，光看名字分不出来，
+   所以给这两行补一个评价分。回放沿用同一套，避免两边对不上。 */
+const DUP_SAME = (() => {
+  const cnt = new Map();
+  for (const h of DATA.horses || []) {
+    const k = `${h.name}|${h.owner || ''}`;
+    cnt.set(k, (cnt.get(k) || 0) + 1);
+  }
+  return new Set([...cnt].filter(([, n]) => n > 1).map(([k]) => k));
+})();
+function isDupName(h) {
+  return DUP_SAME.has(`${h.name}|${h.owner || ''}`);
+}
+/* 副标题：马主（有就显示）；同名同马再加评价分；没有官方评价就退回五项合计。
+   服务器补的 NPC 没有马主也没有评价，直接标 NPC —— 别让它显示成空白，
+   否则「一个没名字的空行」和「马主是空串的真马」分不清。 */
+function subLabel(h) {
+  if (h.npc) return 'NPC';
+  const parts = [];
+  if (h.owner) parts.push(h.owner);
+  if (isDupName(h)) {
+    if (h.rankScore) parts.push('评价 ' + h.rankScore);
+    else if (h.score) parts.push('五项 ' + h.score);
+    else if (h.frame) parts.push('闸 ' + h.frame);
+  }
+  return parts.join(' · ');
+}
+
+/* 顶部标题：第几场 · 赛道 · 距离 · 天气 · 地况 */
+(function initHead() {
+  const m = DATA.meta || {};
+  const c = DATA.course || {};
+  const WXN = { 1: '晴', 2: '阴', 3: '雨', 4: '雪' };
+  const GDN = { 1: '良', 2: '稍重', 3: '重', 4: '不良' };
+  const title = document.getElementById('hdTitle');
+  const sub = document.getElementById('hdSub');
+  if (title) {
+    title.textContent = (m.race ? `第 ${m.race} 场回放` : '赛道回放') + (m.courseLabel ? ' · ' + m.courseLabel : '');
+  }
+  if (sub) {
+    const badN = (DATA.horses || []).filter((_, i) => isBadStart(i)).length;
+    const competeN = (DATA.horses || []).filter((h) => (h.compete || 0) > 0).length;
+    const conserveN = (DATA.horses || []).filter((h) => (h.conserve || 0) > 0).length;
+    sub.textContent = [
+      !m.courseLabel && c.distance ? c.distance + 'm' : '',
+      WXN[c.weather] || '',
+      GDN[c.ground] || '',
+      (DATA.horses || []).length + ' 匹',
+      badN ? badN + ' 匹起跑失误' : '',
+      competeN ? competeN + ' 匹追比' : '',
+      conserveN ? conserveN + ' 匹温存' : '',
+    ].filter(Boolean).join('　');
+  }
+  // 嵌在结果页的浮层里时给个关闭；单独开标签页就不用了
+  const btn = document.getElementById('close');
+  if (btn && window.self !== window.top) {
+    btn.hidden = false;
+    btn.onclick = () => window.parent.postMessage({ type: 'replay-close' }, '*');
+  }
+})();
+
+/* ============ 立绘（官方素材，白底泛洪抠图） ============ */
+const ICONS = {};
+function ICONS_SRC(id) { return '/api/uma-icon/' + id + '.png'; }
+/* 抠白 + 量出「脚底在图内的高度比例」，落地才不会悬空 */
+function keyWhite(img) {
+  const w = img.naturalWidth, h = img.naturalHeight;
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  const cx = cv.getContext('2d');
+  cx.drawImage(img, 0, 0);
+  try {
+    const d = cx.getImageData(0, 0, w, h), p = d.data;
+    const seen = new Uint8Array(w * h);
+    const stack = [];
+    for (let i = 0; i < w; i++) { stack.push(i, (h - 1) * w + i); }
+    for (let j = 0; j < h; j++) { stack.push(j * w, j * w + w - 1); }
+    while (stack.length) {
+      const idx = stack.pop();
+      if (seen[idx]) continue;
+      seen[idx] = 1;
+      const i4 = idx * 4;
+      if (!(p[i4] > 230 && p[i4 + 1] > 230 && p[i4 + 2] > 230)) continue;
+      p[i4 + 3] = 0;
+      const xx = idx % w, yy = (idx - xx) / w;
+      if (xx > 0) stack.push(idx - 1);
+      if (xx < w - 1) stack.push(idx + 1);
+      if (yy > 0) stack.push(idx - w);
+      if (yy < h - 1) stack.push(idx + w);
+    }
+    cx.putImageData(d, 0, 0);
+    // 从底往上找第一行「有不透明像素」的位置
+    let foot = h;
+    for (let y = h - 1; y >= 0; y--) {
+      let hit = false;
+      for (let x = 0; x < w; x += 2) { if (p[(y * w + x) * 4 + 3] > 24) { hit = true; break; } }
+      if (hit) { foot = y; break; }
+    }
+    return { img: cv, footK: Math.min(1, (foot + 1) / h) };
+  } catch (e) {
+    return { img, footK: 1 };
+  }
+}
+for (const h of DATA.horses) {
+  if (ICONS[h.charaId]) continue;
+  const im = new Image();
+  ICONS[h.charaId] = { img: im, footK: 1 };
+  im.onload = () => { ICONS[h.charaId] = keyWhite(im); };
+  im.src = ICONS_SRC(h.charaId);
+}
+/* 取图与脚底比例 */
+function iconOf(id) {
+  const o = ICONS[id];
+  if (!o) return null;
+  const im = o.img;
+  return (im && (im.naturalWidth || im.width)) ? o : null;
+}
+
+/* ============ 赛道中心线 ============ */
+function buildPath(course) {
+  const pts = [];
+  let x = 0, z = 0, th = 0;
+  const sign = course.turn === 1 ? 1 : -1;
+  for (const s of course.segs) {
+    const len = s.len;
+    if (s.t === 'S') {
+      for (let d = 0; d < len; d += 1) {
+        pts.push({ x, z, dx: Math.sin(th), dz: Math.cos(th) });
+        x += Math.sin(th); z += Math.cos(th);
+      }
+    } else {
+      const r = len / (Math.PI / 2);
+      const nx = sign > 0 ? Math.cos(th) : -Math.cos(th);
+      const nz = sign > 0 ? -Math.sin(th) : Math.sin(th);
+      const ox = x + nx * r, oz = z + nz * r;
+      const a0 = Math.atan2(x - ox, z - oz);
+      const sweep = sign * (len / r);
+      for (let d = 0; d < len; d += 1) {
+        const a = a0 + sweep * (d / len);
+        const thd = th + sweep * (d / len);
+        pts.push({ x: ox + Math.sin(a) * r, z: oz + Math.cos(a) * r, dx: Math.sin(thd), dz: Math.cos(thd) });
+      }
+      const aEnd = a0 + sweep;
+      x = ox + Math.sin(aEnd) * r; z = oz + Math.cos(aEnd) * r;
+      th += sweep;
+    }
+  }
+  return pts;
+}
+
+/* ============ 相机 ============ */
+function makeCam(eye, target, fov, W, H) {
+  const fx = target.x - eye.x, fy = target.y - eye.y, fz = target.z - eye.z;
+  const fl = Math.hypot(fx, fy, fz) || 1;
+  const fwd = { x: fx / fl, y: fy / fl, z: fz / fl };
+  const right = { x: -fwd.z, y: 0, z: fwd.x };
+  const rl = Math.hypot(right.x, right.z) || 1;
+  right.x /= rl; right.z /= rl;
+  const up = {
+    x: right.y * fwd.z - right.z * fwd.y,
+    y: right.z * fwd.x - right.x * fwd.z,
+    z: right.x * fwd.y - right.y * fwd.x,
+  };
+  // f 按「宽度」定：设计基准是 1000×562 下 fov=50°，等价横视角 79.6°。
+  // 按高度算的话，手机竖屏（窄而高）横向只能看到三分之一的赛道，马群会跑出画面。
+  const HFOV = 2 * Math.atan(Math.tan((fov * Math.PI / 180) / 2) * (16 / 9));
+  const f = (W / 2) / Math.tan(HFOV / 2);
+  return { eye, fwd, right, up, f, W, H,
+    project(p) {
+      const dx = p.x - eye.x, dy = p.y - eye.y, dz = p.z - eye.z;
+      const zc = dx * fwd.x + dy * fwd.y + dz * fwd.z;
+      if (zc < 0.35) return null;
+      const xc = dx * right.x + dy * right.y + dz * right.z;
+      const yc = dx * up.x + dy * up.y + dz * up.z;
+      return { x: W / 2 + xc / zc * f, y: H / 2 - yc / zc * f, z: zc };
+    } };
+}
+
+/* ============ 状态 ============ */
+const CV = document.getElementById('cv');
+const ctx = CV.getContext('2d');
+/* 画布按真实显示尺寸重设：绘制坐标用 CSS 像素（VW/VH），物理像素按 dpr 放大。
+   这样字号就是屏幕上真实的字号，手机上不会缩成 5px。 */
+let DPR = 1, VW = 1000, VH = 562;
+function fitCanvas() {
+  const r = CV.getBoundingClientRect();
+  const cssW = Math.max(280, Math.round(r.width || 1000));
+  const cssH = Math.max(150, Math.round(r.height || cssW * 9 / 16));
+  DPR = Math.max(1, Math.min(2.5, window.devicePixelRatio || 1));
+  VW = cssW; VH = cssH;
+  CV.width = Math.round(cssW * DPR);
+  CV.height = Math.round(cssH * DPR);
+}
+fitCanvas();
+window.addEventListener('resize', fitCanvas);
+window.addEventListener('orientationchange', () => setTimeout(fitCanvas, 120));
+const PATH = buildPath(DATA.course);
+const PATH_LEN = PATH.length;
+const W_TRACK = 22;
+const TOTAL = DATA.course.distance;
+const SPURT_FROM = TOTAL * 2 / 3;
+
+/* 闸位色（JRA 惯例）：1白 2黑 3红 4蓝 5黄 6绿 7橙 8粉 */
+const FRAME_COL = ['#ffffff', '#1a1a1a', '#e04a4a', '#3f7fe0', '#e8c53a', '#3aa85c', '#e8873a', '#e86fa8'];
+const styleCol = { 1: '#f0658f', 2: '#5b95f7', 3: '#e0a83a', 4: '#3ec496', 5: '#b47bff' };
+
+let tNow = 0, playing = false, rate = 1, camMode = 'chase';
+let focus = null;          // 跟拍目标（horses 下标）；null = 跟马群中心
+let smoothT = null;
+const camState = { d: null, lat: 0 };   // 镜头锚点的平滑状态（距离/横向）
+const HIT = { horses: [], cells: [] };  // 每帧重建的点击热区（屏幕坐标）
+
+const Q = new URLSearchParams(location.search);
+if (Q.get('t')) tNow = Number(Q.get('t'));
+if (Q.get('top')) camMode = 'top';
+if (Q.get('f') != null) focus = Number(Q.get('f'));
+
+/* 机位参数（可用 URL 覆盖，方便调参） */
+const CAM = {
+  y: Number(Q.get('cy')) || 13,      // 高度
+  back: Number(Q.get('cb')) || 32,     // 落后中位马多少米
+  fov: Number(Q.get('cf')) || 50,      // 视野角
+  out: Number(Q.get('co')) || 0.75,     // 外侧偏移（跑道半宽倍数）
+  stop: Number(Q.get('cs')) || 26,      // 机位最远停在终点前多少米
+  start: Number(Q.get('cst')) || 16,    // 起跑时机位最远退到起点后多少米
+};
+// 手机竖屏：画布窄而高，同样焦段下马会显小，视野收一点
+if (VW < 560 && !Q.get('cf')) CAM.fov = 44;
+
+/* ============ 天气 / 地面 / 季节 ============
+   官方字段：weather 1晴 2阴 3雨 4雪 · ground 1良 2稍重 3重 4不良 · season 1春 2夏 3秋 4冬
+   surface 1草地 2泥地。
+   URL 可以强制覆盖方便验证：?wx=3&gd=3&sn=4&sf=2 */
+const WX = (() => {
+  const pk = (k, d) => { const v = Number(Q.get(k)); return Number.isFinite(v) && v > 0 ? v : d; };
+  const w = pk('wx', Number(DATA.course.weather) || 1);
+  const g = pk('gd', Number(DATA.course.ground) || 1);
+  const s = pk('sn', Number(DATA.course.season) || 1);
+  const surf = pk('sf', Number(DATA.course.surface) || 1);
+  const rain = w === 3, snow = w === 4, cloudy = w === 2;
+  const wet = g >= 2;                       // 稍重及以上 = 湿滑
+  const mud = surf === 2;
+  const deepMud = mud && g >= 3;
+
+  // 天空三段色（上→中→地平线）
+  let sky;
+  if (rain) sky = ['#3b434e', '#5a6470', '#8b939c'];
+  else if (snow) sky = ['#78828f', '#a3acb8', '#dfe4ea'];
+  else if (cloudy) sky = ['#6d7b8a', '#94a2b1', '#c9d3dd'];
+  else sky = ['#4d86c4', '#8db9e0', '#d6e8f5'];
+
+  // 草地基色（受天气/季节影响：秋冬偏黄褐，雨雪偏冷偏暗）
+  let grassLo, grassHi;
+  if (mud) { grassLo = [62, 76, 52]; grassHi = [84, 100, 66]; }
+  else if (snow) { grassLo = [188, 196, 200]; grassHi = [222, 228, 232]; }
+  else if (s === 4) { grassLo = [58, 82, 62]; grassHi = [96, 118, 82]; }
+  else if (s === 3) { grassLo = [46, 92, 56]; grassHi = [66, 116, 68]; }
+  else if (s === 2) { grassLo = [40, 96, 48]; grassHi = [58, 124, 58]; }
+  else { grassLo = [42, 92, 54]; grassHi = [62, 116, 66]; }
+  if (rain) { grassLo = grassLo.map((v) => Math.round(v * 0.82)); grassHi = grassHi.map((v) => Math.round(v * 0.86)); }
+  if (cloudy) { grassLo = [Math.round(grassLo[0] * 0.96), Math.round(grassLo[1] * 0.80), Math.round(grassLo[2] * 0.94)]; grassHi = [Math.round(grassHi[0] * 0.96), Math.round(grassHi[1] * 0.82), Math.round(grassHi[2] * 0.94)]; }
+
+  // 跑道色
+  let roadLo, roadHi;
+  if (mud) {
+    roadLo = deepMud ? [104, 76, 52] : [132, 98, 66];
+    roadHi = deepMud ? [124, 92, 62] : [156, 118, 80];
+  } else if (snow) {
+    roadLo = [86, 90, 88]; roadHi = [114, 118, 114];
+  } else if (wet) {
+    roadLo = [92, 128, 78]; roadHi = [116, 152, 92];
+  } else {
+    roadLo = [110, 158, 88]; roadHi = [140, 186, 104];
+  }
+
+  return {
+    w, g, s, surf, rain, snow, cloudy, wet, mud, deepMud,
+    sky, grassLo, grassHi, roadLo, roadHi,
+    hill: snow ? '#78828c' : rain ? '#4b5a52' : cloudy ? '#5c6f66' : '#5b7f6d',
+    fog: rain ? [158, 168, 178] : snow ? [196, 204, 214] : cloudy ? [196, 206, 214] : [206, 224, 236],
+    sun: rain ? 0.55 : cloudy ? 0.72 : snow ? 0.8 : 1,
+    label: ['', '晴', '阴', '雨', '雪'][w] + '・' + ['', '良', '稍重', '重', '不良'][g] + (mud ? '・泥地' : ''),
+  };
+})();
+
+
+function sampleAt(d) {
+  if (d < 0) {
+    // 起点之前：沿起点切线往回外推（起跑镜头要看得到闸门）
+    const p = PATH[0];
+    return { x: p.x + p.dx * d, z: p.z + p.dz * d, nx: p.dz, nz: -p.dx, dx: p.dx, dz: p.dz };
+  }
+  // 必须按米做线性插值。原来用 Math.round 取整，相机沿赛道前进时
+  // 每 1 米「跳」一下（60fps 下大约每 3 帧跳一次），这就是屏幕抖动的根源。
+  const x = Math.max(0, Math.min(PATH_LEN - 1, d));
+  const i = Math.floor(x), f = x - i;
+  const j = Math.min(PATH_LEN - 1, i + 1);
+  const a = PATH[i], b = PATH[j];
+  let dx = a.dx + (b.dx - a.dx) * f;
+  let dz = a.dz + (b.dz - a.dz) * f;
+  const len = Math.hypot(dx, dz) || 1;
+  dx /= len; dz /= len;
+  return {
+    x: a.x + (b.x - a.x) * f,
+    z: a.z + (b.z - a.z) * f,
+    nx: dz, nz: -dx, dx, dz,
+  };
+}
+
+let LMIN = 1e9, LMAX = -1e9;
+for (const fr of DATA.f) for (const h of fr) { if (h[1] < LMIN) LMIN = h[1]; if (h[1] > LMAX) LMAX = h[1]; }
+const LRANGE = Math.max(1, LMAX - LMIN);
+
+/* 三点 Hermite（Catmull-Rom 的非均匀时间版）
+   官方 scenario 只在中段按 1 秒一帧存，纯线性插值会让「速度」在帧边界跳变，
+   屏幕上就是马一段匀速、下一段突然变速，整场看起来一顿一顿。
+   用前后帧估切线让速度连续，观感才顺。 */
+function hermiteAt(get, fi, fr) {
+  const T = DATA.t, N = T.length;
+  const i1 = fi, i2 = Math.min(N - 1, fi + 1);
+  const i0 = Math.max(0, fi - 1), i3 = Math.min(N - 1, fi + 2);
+  let p1 = get(i1); let p2 = get(i2);
+  if (p1 == null && p2 == null) return null;
+  if (p1 == null) p1 = p2;
+  if (p2 == null) p2 = p1;
+  const dt = Math.max(1e-6, T[i2] - T[i1]);
+  let p0 = get(i0); let p3 = get(i3);
+  if (p0 == null) p0 = p1;
+  if (p3 == null) p3 = p2;
+  const m1 = i0 === i1 ? (p2 - p1) / dt : ((p2 - p0) / Math.max(1e-6, T[i2] - T[i0])) * dt;
+  const m2 = i3 === i2 ? (p2 - p1) / dt : ((p3 - p1) / Math.max(1e-6, T[i3] - T[i1])) * dt;
+  const t = Math.max(0, Math.min(1, fr)), t2 = t * t, t3 = t2 * t;
+  return (2 * t3 - 3 * t2 + 1) * p1 + (t3 - 2 * t2 + t) * m1 + (-2 * t3 + 3 * t2) * p2 + (t3 - t2) * m2;
+}
+
+function horsePos(i, fi, fr) {
+  const N = DATA.f.length;
+  const row = DATA.f[fi];
+  const h = row ? row[i] : null;
+  if (!h) return null;
+  if (fr === undefined || !(fr > 0)) fr = 0;
+
+  // 距离：Hermite + 单调保护（样条可能过冲，距离不能倒退）
+  const dGet = (k) => (DATA.f[k] && DATA.f[k][i] ? DATA.f[k][i][0] : null);
+  const d1 = DATA.f[fi][i][0];
+  const nb = DATA.f[Math.min(N - 1, fi + 1)];
+  const d2 = nb && nb[i] ? nb[i][0] : d1;
+  let dist = hermiteAt(dGet, fi, fr);
+  if (dist == null) dist = d1;
+  const lo = Math.min(d1, d2), hi = Math.max(d1, d2);
+  dist = Math.max(lo, Math.min(hi, dist));
+  if (Q.get('lin')) dist = d1 + (d2 - d1) * fr;   // 对照：线性插值
+
+  // 横向：同样 Hermite，再限幅到实际用到的范围
+  const lGet = (k) => (DATA.f[k] && DATA.f[k][i] ? DATA.f[k][i][1] : null);
+  let laneV = hermiteAt(lGet, fi, fr);
+  if (laneV == null) laneV = h[1];
+  laneV = Math.max(LMIN, Math.min(LMAX, laneV));
+
+  const s = sampleAt(dist);
+  const tt = DATA.t[fi] + (DATA.t[Math.min(N - 1, fi + 1)] - DATA.t[fi]) * fr;
+  const laneLat = ((laneV - LMIN) / LRANGE - 0.5) * W_TRACK * 0.78;
+  // 起跑 2.6 秒内，横向位置从「闸位」过渡到「实际跑位」：
+  // 闸门里是并排的，出闸后才逐渐收拢成马群
+  const fr0 = (DATA.horses[i].frame - 1) / Math.max(1, DATA.horses.length - 1) - 0.5;
+  const frameLat = fr0 * W_TRACK * 0.80;
+  const wt = Math.max(0, Math.min(1, (tt - 0.4) / 2.2));
+  const lat = frameLat * (1 - wt) + laneLat * wt;
+
+  const lerp = (a, b) => a + (b - a) * fr;
+  const b2 = nb && nb[i] ? nb[i] : h;
+  return {
+    x: s.x + s.nx * lat, y: 0, z: s.z + s.nz * lat, d: dist,
+    spd: lerp(h[2], b2[2]), hp: lerp(h[3], b2[3]), blk: h[4],
+    nx: s.nx, nz: s.nz, dx: s.dx, dz: s.dz,
+  };
+}
+
+function frameIndexAt(t) {
+  const T = DATA.t;
+  if (t <= T[0]) return 0;
+  if (t >= T[T.length - 1]) return T.length - 2;
+  let a = 0, b = T.length - 1;
+  while (b - a > 1) { const m = (a + b) >> 1; if (T[m] <= t) a = m; else b = m; }
+  return a;
+}
+
+/* 速度阈值：冲刺线 */
+const ALLSPD = [];
+for (const fr of DATA.f) for (const h of fr) ALLSPD.push(h[2]);
+ALLSPD.sort((a, b) => a - b);
+const SPD_HI = ALLSPD[Math.floor(ALLSPD.length * 0.72)];
+const SPD_MAX = ALLSPD.at(-1);
+
+/* ============ 地面与天空 ============ */
+function horizonY(cam) {
+  const pitch = Math.asin(Math.max(-1, Math.min(1, -cam.fwd.y)));
+  return cam.H / 2 - cam.f * Math.tan(pitch);
+}
+
+function drawSky(cam) {
+  const W = cam.W, H = cam.H;
+  const hy = horizonY(cam);
+  if (hy <= 0) return;
+  const top = Math.max(-H, Math.min(hy, H));
+  if (top <= 0) return;
+  const g = ctx.createLinearGradient(0, 0, 0, top);
+  g.addColorStop(0, WX.sky[0]);
+  g.addColorStop(0.55, WX.sky[1]);
+  g.addColorStop(1, WX.sky[2]);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, top + 1);
+  // 云：柔和径向渐变，随相机方位滑动
+  const drift = (-cam.fwd.x * 900) % 520;
+  ctx.save();
+  const nCloud = WX.rain || WX.snow ? 5 : WX.cloudy ? 9 : 7;
+  for (let k = 0; k < nCloud; k++) {
+    const cx = ((k * 213 + drift + 1600) % 1500) - 250;
+    const cy = top * (0.16 + 0.15 * ((k * 7) % 5));
+    const rw = 96 + (k % 3) * 58, rh = rw * 0.34;
+    const cg = ctx.createRadialGradient(cx, cy, 1, cx, cy, rw);
+    cg.addColorStop(0, WX.rain || WX.snow ? 'rgba(180,190,200,.42)' : 'rgba(255,255,255,.55)');
+    cg.addColorStop(0.6, WX.rain || WX.snow ? 'rgba(170,180,192,.20)' : 'rgba(255,255,255,.22)');
+    cg.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = cg;
+    ctx.beginPath(); ctx.ellipse(cx, cy, rw, rh, 0, 0, 7); ctx.fill();
+  }
+  ctx.restore();
+}
+
+/* 远山：贴在地平线上的一道剪影 */
+function drawHills(cam) {
+  const W = cam.W;
+  const hy = horizonY(cam);
+  if (hy < -40 || hy > cam.H) return;
+  ctx.save();
+  ctx.globalAlpha = 0.4;
+  ctx.fillStyle = WX.hill;
+  ctx.beginPath();
+  ctx.moveTo(0, hy + 2);
+  const base = hy + 2;
+  for (let x = 0; x <= W; x += 24) {
+    const yy = base - 8 - 9 * Math.sin(x * 0.011 + 1.2) - 5 * Math.sin(x * 0.037);
+    ctx.lineTo(x, yy);
+  }
+  ctx.lineTo(W, base); ctx.lineTo(0, base); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+/* 雾：远处淡出到天光（只对贴地视角生效，俯视不雾化） */
+function fogMix(r, g, b, z, cam) {
+  const alt = cam ? cam.eye.y : 0;
+  const altK = Math.max(0, Math.min(1, 1 - (alt - 14) / 90));
+  const k = Math.max(0, Math.min(0.58, (z - 70) / 340)) * altK;
+  const [fr, fg, fb] = WX.fog;
+  return `rgb(${Math.round(r + (fr - r) * k)},${Math.round(g + (fg - g) * k)},${Math.round(b + (fb - b) * k)})`;
+}
+
+/* 全场地面：横向切成「外侧草地 | 跑道 | 内侧草地」三段，
+   每 8m 一条横带做割草条纹。横向分段是为了避免一百多米宽的四边形
+   一跨过相机近平面就被整块裁掉（那会让跑道整段消失）。 */
+function drawGround(cam) {
+  const W = cam.W, H = cam.H;
+  const hy = horizonY(cam);
+  const skyLine = Math.max(0, Math.min(H, hy));
+  const gg = ctx.createLinearGradient(0, skyLine, 0, H);
+  const gBase = 'rgb(' + WX.grassLo[0] + ',' + WX.grassLo[1] + ',' + WX.grassLo[2] + ')';
+  gg.addColorStop(0, gBase);
+  gg.addColorStop(1, gBase);
+  ctx.fillStyle = gg;
+  ctx.fillRect(0, skyLine, W, H - skyLine);
+
+  const dirt = DATA.course.surface === 2;
+  const STEP = 8;
+  const h2 = W_TRACK / 2;
+  const EDGES = [-h2 - 80, -h2, h2, h2 + 80];
+  const list = [];
+  for (let d = 0; d < PATH_LEN; d += STEP) {
+    const s0 = sampleAt(d), s1 = sampleAt(Math.min(PATH_LEN - 1, d + STEP + 0.5));
+    for (let k = 0; k < 3; k++) {
+      const o0 = EDGES[k], o1 = EDGES[k + 1];
+      const q = [
+        cam.project({ x: s0.x + s0.nx * o0, y: 0, z: s0.z + s0.nz * o0 }),
+        cam.project({ x: s1.x + s1.nx * o0, y: 0, z: s1.z + s1.nz * o0 }),
+        cam.project({ x: s1.x + s1.nx * o1, y: 0, z: s1.z + s1.nz * o1 }),
+        cam.project({ x: s0.x + s0.nx * o1, y: 0, z: s0.z + s0.nz * o1 }),
+      ];
+      const ok = q.filter(Boolean);
+      if (ok.length < 3) continue;
+      const z = ok.reduce((a, p) => a + p.z, 0) / ok.length;
+      list.push({ d, k, q: ok, z });
+    }
+  }
+  list.sort((a, b) => b.z - a.z);
+
+  for (const it of list) {
+    // 远处条纹会压成摩尔纹，按距离淡出交替
+    const sw = it.z < 170 ? 1 : it.z > 250 ? 0 : (250 - it.z) / 80;
+    const lightK = ((Math.floor(it.d / STEP) % 2) === 0 ? 1 : 0) * sw;
+    const mix = (a, b) => Math.round(a + (b - a) * lightK);
+    const src = it.k === 1 ? [WX.roadLo, WX.roadHi] : [WX.grassLo, WX.grassHi];
+    const c = [mix(src[0][0], src[1][0]), mix(src[0][1], src[1][1]), mix(src[0][2], src[1][2])];
+    ctx.fillStyle = fogMix(c[0], c[1], c[2], it.z, cam);
+    poly(it.q);
+  }
+}
+
+function poly(q) {
+  // 容忍个别顶点被近裁剪面裁掉：剩下 ≥3 点就画
+  const pts = q.filter(Boolean);
+  if (pts.length < 3) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+  ctx.closePath(); ctx.fill();
+}
+
+/* ============ 赛道附件 ============ */
+function drawLaneLines(cam) {
+  // 内侧白线 + 外侧白线（贴着跑道边缘）
+  for (const side of [1, -1]) {
+    ctx.beginPath();
+    let st = false;
+    for (let d = 0; d < PATH_LEN; d += 6) {
+      const s = sampleAt(d);
+      const p = cam.project({ x: s.x + s.nx * W_TRACK / 2 * side, y: 0.02, z: s.z + s.nz * W_TRACK / 2 * side });
+      if (!p) { st = false; continue; }
+      if (!st) { ctx.moveTo(p.x, p.y); st = true; } else ctx.lineTo(p.x, p.y);
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 2.2; ctx.stroke();
+  }
+}
+
+/* 围栏：立柱 + 上下横杆（近处更粗） */
+function drawFences(cam) {
+  for (const side of [1, -1]) {
+    const off = W_TRACK / 2;
+    for (const y of [0.8, 1.2]) {
+      ctx.beginPath();
+      let st = false;
+      for (let d = 0; d < PATH_LEN; d += 5) {
+        const s = sampleAt(d);
+        const p = cam.project({ x: s.x + s.nx * off * side, y, z: s.z + s.nz * off * side });
+        if (!p) { st = false; continue; }
+        if (!st) { ctx.moveTo(p.x, p.y); st = true; } else ctx.lineTo(p.x, p.y);
+      }
+      // 粗细跟着透视走：近处像实心栏杆，远处收成细线
+      ctx.strokeStyle = y > 1 ? 'rgba(252,254,255,.95)' : 'rgba(214,226,240,.78)';
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+    }
+    for (let d = 0; d < PATH_LEN; d += 6) {
+      const s = sampleAt(d);
+      const ex = s.x + s.nx * off * side, ez = s.z + s.nz * off * side;
+      const a = cam.project({ x: ex, y: 0, z: ez });
+      const b = cam.project({ x: ex, y: 1.22, z: ez });
+      if (!a || !b) continue;
+      const lw = Math.max(1, Math.min(4.5, 60 / a.z));
+      ctx.strokeStyle = 'rgba(240,246,252,.72)'; ctx.lineWidth = lw;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
+  }
+}
+
+/* 广告横幅：直接挂在围栏上（高度 0.18~1.1m） */
+const ADS = ['#eef3f8', '#22456e', '#c0483f', '#1f7a58', '#e8c245'];
+function drawBoards(cam) {
+  const off = W_TRACK / 2 + 0.06;
+  for (const side of [1, -1]) {
+    let k = 0;
+    for (let d = 8; d < PATH_LEN - 10; d += 30, k++) {
+      const s0 = sampleAt(d), s1 = sampleAt(d + 22);
+      const q = [
+        cam.project({ x: s0.x + s0.nx * off * side, y: 0.16, z: s0.z + s0.nz * off * side }),
+        cam.project({ x: s1.x + s1.nx * off * side, y: 0.16, z: s1.z + s1.nz * off * side }),
+        cam.project({ x: s1.x + s1.nx * off * side, y: 1.08, z: s1.z + s1.nz * off * side }),
+        cam.project({ x: s0.x + s0.nx * off * side, y: 1.08, z: s0.z + s0.nz * off * side }),
+      ];
+      if (q.some((p) => !p)) continue;
+      const zc = (q[0].z + q[1].z) / 2;
+      if (zc > 260) continue;
+      ctx.globalAlpha = Math.max(0.1, 1 - zc / 290);
+      ctx.fillStyle = ADS[(k + (side > 0 ? 0 : 2)) % ADS.length];
+      poly(q);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+/* 每 200m 一块距离牌（立在跑道两侧） */
+function drawDistanceBoards(cam) {
+  for (let d = 200; d < TOTAL; d += 200) {
+    const s = sampleAt(d);
+    for (const side of [-1, 1]) {
+      const off = side * (W_TRACK / 2 + 1.6);
+      const bx = s.x + s.nx * off, bz = s.z + s.nz * off;
+      const base = cam.project({ x: bx, y: 0, z: bz });
+      const top = cam.project({ x: bx, y: 2.3, z: bz });
+      if (!base || !top) continue;
+      const zc = base.z;
+      if (zc > 260) continue;
+      const w = Math.max(6, Math.min(46, 420 / zc));
+      ctx.globalAlpha = Math.max(0.18, 1 - zc / 280);
+      ctx.fillStyle = '#f7fafd';
+      ctx.fillRect(top.x - w / 2, top.y, w, base.y - top.y);
+      ctx.strokeStyle = 'rgba(20,40,60,.5)'; ctx.lineWidth = 1;
+      ctx.strokeRect(top.x - w / 2, top.y, w, base.y - top.y);
+      const fs = Math.max(7, Math.min(26, w * 0.7));
+      if (fs > 8.5) {
+        ctx.fillStyle = '#16283a';
+        ctx.font = `700 ${Math.round(fs)}px sans-serif`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(d), top.x, top.y + (base.y - top.y) * 0.40);
+        ctx.font = `600 ${Math.round(fs * 0.42)}px sans-serif`;
+        ctx.fillText('m', top.x, top.y + (base.y - top.y) * 0.76);
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+/* 终点门架 + 横幅 */
+function drawGoal(cam, flash) {
+  const s = sampleAt(Math.min(PATH_LEN - 1, TOTAL));
+  const half = W_TRACK / 2 + 0.6;
+  const H1 = 7.4, H2 = 5.2;
+  const P = (off, y) => cam.project({ x: s.x + s.nx * off, y, z: s.z + s.nz * off });
+  // 地面终点线：黑白棋盘格
+  const N = 12;
+  for (let i = 0; i < N; i++) {
+    const o0 = -half + (i / N) * 2 * half, o1 = -half + ((i + 1) / N) * 2 * half;
+    const q = [
+      cam.project({ x: s.x + s.nx * o0, y: 0.03, z: s.z + s.nz * o0 }),
+      cam.project({ x: s.x + s.nx * o1, y: 0.03, z: s.z + s.nz * o1 }),
+      cam.project({ x: s.x + s.nx * o1 - s.dx * 1.4, y: 0.03, z: s.z + s.nz * o1 - s.dz * 1.4 }),
+      cam.project({ x: s.x + s.nx * o0 - s.dx * 1.4, y: 0.03, z: s.z + s.nz * o0 - s.dz * 1.4 }),
+    ];
+    if (q.some((p) => !p)) continue;
+    ctx.fillStyle = i % 2 ? '#14181f' : '#f5f8fc';
+    poly(q);
+  }
+  // 立柱
+  for (const off of [-half, half]) {
+    const p0 = P(off, 0), p1 = P(off, H1);
+    if (!p0 || !p1) continue;
+    ctx.strokeStyle = 'rgba(226,236,248,.85)'; ctx.lineWidth = Math.max(2, 42 / p0.z);
+    ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
+  }
+  const q = [P(-half, H1), P(half, H1), P(half, H2), P(-half, H2)];
+  const tooClose = q.some((p) => p && p.z < 26);
+  // 太近时只留一根横梁，别让横幅糊满屏
+  if (tooClose) {
+    const a2 = P(-half, H1), b2 = P(half, H1);
+    if (a2 && b2) {
+      ctx.strokeStyle = 'rgba(226,236,248,.85)'; ctx.lineWidth = Math.max(2, 28 / a2.z);
+      ctx.beginPath(); ctx.moveTo(a2.x, a2.y); ctx.lineTo(b2.x, b2.y); ctx.stroke();
+    }
+    return;
+  }
+  if (q.every((p) => p)) {
+    const g = ctx.createLinearGradient(q[0].x, q[0].y, q[0].x, q[3].y);
+    g.addColorStop(0, '#1d4e8c'); g.addColorStop(1, '#123663');
+    ctx.fillStyle = g;
+    poly(q);
+    if (flash > 0) {
+      ctx.strokeStyle = 'rgba(255,220,120,.95)'; ctx.lineWidth = 3; ctx.stroke();
+    }
+    const cx = (q[0].x + q[1].x) / 2, cy = (q[0].y + q[3].y) / 2;
+    const bh = Math.abs(q[3].y - q[0].y);
+    if (bh > 7) {
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `800 ${Math.round(Math.min(bh * 0.66, 46))}px sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('GOAL', cx, cy);
+    }
+  }
+}
+
+/* 闸门：开局 1.4 秒内 */
+function drawGate(cam, t) {
+  if (t > 2.6) return;
+  const fade = Math.max(0, Math.min(1, 1 - (t - 1.9) / 0.6));
+  ctx.save();
+  ctx.globalAlpha = fade;
+  for (let i = 0; i < DATA.horses.length; i++) {
+    const h = DATA.horses[i];
+    const lane = ((h.frame - 1) / Math.max(1, DATA.horses.length - 1) - 0.5) * W_TRACK * 0.78;
+    const d = -(1.6 + i * 0.02);
+    const s = sampleAt(d);
+    const cx = s.x + s.nx * lane, cz = s.z + s.nz * lane;
+    const w = 1.0, hh = 2.3;
+    const q = [
+      cam.project({ x: cx + s.nx * w, y: 0, z: cz + s.nz * w }),
+      cam.project({ x: cx - s.nx * w, y: 0, z: cz - s.nz * w }),
+      cam.project({ x: cx - s.nx * w, y: hh, z: cz - s.nz * w }),
+      cam.project({ x: cx + s.nx * w, y: hh, z: cz + s.nz * w }),
+    ];
+    if (q.some((p) => !p)) continue;
+    ctx.fillStyle = 'rgba(212,220,232,.92)';
+    poly(q);
+    ctx.strokeStyle = 'rgba(60,72,88,.8)'; ctx.lineWidth = 1; ctx.stroke();
+    // 闸位色条
+    const c0 = cam.project({ x: cx + s.nx * w, y: hh * 0.55, z: cz + s.nz * w });
+    const c1 = cam.project({ x: cx - s.nx * w, y: hh * 0.55, z: cz - s.nz * w });
+    const c2 = cam.project({ x: cx - s.nx * w, y: hh * 0.72, z: cz - s.nz * w });
+    const c3 = cam.project({ x: cx + s.nx * w, y: hh * 0.72, z: cz + s.nz * w });
+    if (c0 && c1 && c2 && c3) {
+      ctx.globalAlpha = fade * 0.5;
+      ctx.fillStyle = FRAME_COL[(h.frame - 1) % 8];
+      poly([c0, c1, c2, c3]);
+      ctx.globalAlpha = fade;
+    }
+  }
+  ctx.restore();
+}
+
+/* ============ 马匹 ============ */
+function drawHorses(cam, pos, t) {
+  const list = pos.map((p, i) => ({ p, i })).filter((o) => o.p)
+    .map((o) => ({ ...o, pr: cam.project({ x: o.p.x, y: 0, z: o.p.z }) }))
+    .filter((o) => o.pr && o.pr.z > 8 && o.pr.x > -80 && o.pr.x < cam.W + 30 && o.pr.y > -60)
+    .sort((a, b) => b.pr.z - a.pr.z);
+
+  // 名字标签防重叠：近处优先占位，占不到就不显示（密集集团时不糊成一片）
+  const boxes = [];
+  const showName = new Set();
+  for (const o of list.slice().sort((a, b) => a.pr.z - b.pr.z)) {
+    const hpx = Math.max(12, Math.min(330, 4.0 * cam.f / o.pr.z));
+    if (hpx <= 34 || cam.eye.y > 60) continue;
+    const h = DATA.horses[o.i];
+    const fs = Math.max(10, Math.min(20, hpx * 0.125));
+    const sub = subLabel(h);
+    const subFs = fs * 0.8;
+    const bw = Math.max(h.name.length * fs * 1.02, sub.length * subFs * 1.02) + 12;
+    const bh = fs + 6 + (sub ? subFs + 4 : 0);
+    const bx = { x0: o.pr.x - bw / 2, x1: o.pr.x + bw / 2, y0: o.pr.y - hpx - bh - 6, y1: o.pr.y - hpx - 2 };
+    if (boxes.some((b) => !(bx.x1 < b.x0 || bx.x0 > b.x1 || bx.y1 < b.y0 || bx.y0 > b.y1))) continue;
+    boxes.push(bx);
+    showName.add(o.i);
+  }
+
+  for (const o of list) {
+    const h = DATA.horses[o.i];
+    const wideView = cam.eye.y > 60;   // 全景：立绘太小，改用标记点
+    const hpx = Math.max(12, Math.min(330, 4.0 * cam.f / o.pr.z));
+    const col = styleCol[h.style] || '#8a97a8';
+    const bob = Math.sin(t * 17 + o.i * 1.7) * hpx * 0.022;
+    const fast = o.p.spd > SPD_HI;
+    // 点击热区：立绘那一块（脚底到头顶），手机上也有足够面积
+    HIT.horses.push({ i: o.i, x: o.pr.x - hpx * 0.42, y: o.pr.y - hpx * 0.95, w: hpx * 0.84, h: hpx * 0.95 });
+    const spdK = Math.max(0, Math.min(1, (o.p.spd - SPD_HI) / Math.max(1, SPD_MAX - SPD_HI)));
+
+    if (wideView) {
+      const r = Math.max(7, Math.min(16, 150 / o.pr.z));
+      // 全景下立绘缩成一个点，热区要换成这个点本身，不然点不到
+      HIT.horses[HIT.horses.length - 1] = { i: o.i, x: o.pr.x - r - 5, y: o.pr.y - r - 5, w: (r + 5) * 2, h: (r + 5) * 2 };
+      ctx.save();
+      ctx.translate(o.pr.x, o.pr.y);
+      ctx.beginPath(); ctx.arc(0, 0, r + 2.5, 0, 7);
+      ctx.fillStyle = 'rgba(6,14,22,.55)'; ctx.fill();
+      ctx.beginPath(); ctx.arc(0, 0, r, 0, 7);
+      ctx.fillStyle = FRAME_COL[(h.frame - 1) % 8]; ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.restore();
+      continue;
+    }
+
+    // 速度线：沿「赛道后方」在世界坐标里取一点投影，方向永远对
+    if (fast && hpx > 24) {
+      const bp = cam.project({ x: o.p.x - o.p.dx * 8, y: 1.0, z: o.p.z - o.p.dz * 8 });
+      if (bp) {
+        const dx = bp.x - o.pr.x, dy = bp.y - o.pr.y;
+        const len = Math.hypot(dx, dy) || 1;
+        const ux = dx / len, uy = dy / len;
+        ctx.save();
+        ctx.globalAlpha = 0.34 + 0.42 * spdK;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineCap = 'round';
+        for (let k = -1; k <= 1; k++) {
+          const px0 = o.pr.x + k * hpx * 0.16;
+          const py0 = o.pr.y - hpx * (0.42 + k * 0.14);
+          const L = len * (0.55 + spdK * 0.85) * (1 - Math.abs(k) * 0.25);
+          ctx.lineWidth = Math.max(1.6, hpx * 0.026);
+          ctx.beginPath();
+          ctx.moveTo(px0, py0);
+          ctx.lineTo(px0 + ux * L, py0 + uy * L);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
+    ctx.save();
+    ctx.translate(o.pr.x, o.pr.y + bob);
+
+    // 影子
+    ctx.beginPath();
+    ctx.ellipse(0, 0, hpx * 0.26, hpx * 0.085, 0, 0, 7);
+    ctx.fillStyle = 'rgba(0,0,0,.34)';
+    ctx.fill();
+
+    // 立绘（脚底对齐到地，配合 lean 做出前倾跑姿）
+    const ic = iconOf(h.charaId);
+    const lean = -0.05 - spdK * 0.14;
+    if (ic) {
+      ctx.save();
+      ctx.rotate(lean * 0.3);
+      ctx.drawImage(ic.img, -hpx / 2, -hpx * ic.footK, hpx, hpx);
+      ctx.restore();
+    } else {
+      // 没有立绘：服务器补的 NPC 在数据里 card_id=0、chara_id=1，拿不到图。
+      // 以前画一个跟 hpx 同高的菱形，近距离时糊满半个屏幕；改成一个小人剪影。
+      const hh = Math.min(hpx * 0.9, 96);
+      const bw = Math.max(3, hh * 0.17);
+      ctx.save();
+      ctx.globalAlpha = 0.92;
+      // 身体
+      ctx.beginPath();
+      ctx.moveTo(-bw, -hh * 0.60);
+      ctx.lineTo(bw, -hh * 0.60);
+      ctx.lineTo(bw * 0.72, -hh * 0.10);
+      ctx.lineTo(-bw * 0.72, -hh * 0.10);
+      ctx.closePath();
+      ctx.fillStyle = col; ctx.fill();
+      ctx.strokeStyle = 'rgba(10,16,22,.55)'; ctx.lineWidth = Math.max(1, hh * 0.014); ctx.stroke();
+      // 头
+      ctx.beginPath(); ctx.arc(0, -hh * 0.72, hh * 0.115, 0, 7);
+      ctx.fillStyle = col; ctx.fill(); ctx.stroke();
+      // 胸前一个「NPC」小牌，和玩家马区分
+      if (hh > 40) {
+        ctx.fillStyle = 'rgba(6,14,22,.72)';
+        roundRect(-bw * 1.5, -hh * 0.52, bw * 3, hh * 0.16, 3); ctx.fill();
+        ctx.fillStyle = 'rgba(180,215,255,.95)';
+        ctx.font = `800 ${Math.round(hh * 0.105)}px ui-monospace,Consolas,monospace`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('NPC', 0, -hh * 0.44);
+      }
+      ctx.restore();
+    }
+
+    // 跟随目标：脚下一圈金环 + 顶上小箭头，画面里一眼能找到镜头跟着谁
+    if (focus === o.i) {
+      ctx.beginPath();
+      ctx.ellipse(0, 0, hpx * 0.33, hpx * 0.125, 0, 0, 7);
+      ctx.strokeStyle = 'rgba(255,213,74,.95)';
+      ctx.lineWidth = Math.max(2, hpx * 0.028);
+      ctx.stroke();
+      const ax = 0, ay = -hpx - 14;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay + 7); ctx.lineTo(ax - 6, ay); ctx.lineTo(ax + 6, ay);
+      ctx.closePath(); ctx.fillStyle = 'rgba(255,213,74,.95)'; ctx.fill();
+    }
+
+    // 闸位徽章
+    if (hpx > 26) {
+      const r = Math.max(6, hpx * 0.115);
+      const bx = -hpx * 0.30, by = -hpx * 0.74;
+      ctx.beginPath(); ctx.arc(bx, by, r, 0, 7);
+      ctx.fillStyle = FRAME_COL[(h.frame - 1) % 8]; ctx.fill();
+      ctx.strokeStyle = 'rgba(10,16,22,.65)'; ctx.lineWidth = 1.4; ctx.stroke();
+      // 浅色底用深字
+      const pale = [0, 4, 6, 7].includes((h.frame - 1) % 8);
+      ctx.fillStyle = pale ? '#1a1a1a' : '#ffffff';
+      ctx.font = `700 ${Math.round(r * 1.25)}px sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(h.frame), bx, by + 0.5);
+    }
+
+    // 名字（带底条，避免同名重叠糊成一片）+ 马主/评价
+    if (showName.has(o.i)) {
+      const fs = Math.max(10, Math.min(20, hpx * 0.125));
+      const sub = subLabel(h);
+      const subFs = fs * 0.8;
+      const nameFont = `700 ${Math.round(fs)}px "Hiragino Sans","Microsoft YaHei",sans-serif`;
+      const subFont = `600 ${Math.round(subFs)}px "Hiragino Sans","Microsoft YaHei",sans-serif`;
+      ctx.font = nameFont;
+      const nw = ctx.measureText(h.name).width;
+      let sw = 0;
+      if (sub) { ctx.font = subFont; sw = ctx.measureText(sub).width; }
+      const bw = Math.max(nw, sw) + 12;
+      const bh = fs + 6 + (sub ? subFs + 4 : 0);
+      const top = -hpx - 8 - bh;
+      ctx.fillStyle = 'rgba(6,14,22,.60)';
+      roundRect(-bw / 2, top, bw, bh, 5); ctx.fill();
+      ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = '#ffffff';
+      ctx.font = nameFont;
+      ctx.fillText(h.name, 0, top + fs + 3);
+      if (sub) {
+        ctx.fillStyle = isDupName(h) ? 'rgba(255,213,74,.92)' : 'rgba(196,210,228,.9)';
+        ctx.font = subFont;
+        ctx.fillText(sub, 0, top + fs + 6 + subFs);
+      }
+    }
+
+    // 被挡
+    if (o.p.blk) {
+      ctx.strokeStyle = 'rgba(255,96,96,.9)'; ctx.lineWidth = 2.4;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath(); ctx.arc(0, -hpx * 0.5, hpx * 0.42, 0, 7); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
+}
+
+/* ============ 技能弹字 ============ */
+/* 技能分档：固有(1xxxx) / 继承固有(21xxxx) / 进化(9xxxxx) / 被动场地技(200xxx) / 普通(2xxxxx) */
+function skillKind(id) {
+  const s = String(id);
+  if (s.length === 5 && s[0] === '1') return { k: 'unique', c0: '#ffe27a', c1: '#e89b0c', ink: '#3a1f00', tag: '固有' };
+  if (s.length === 6 && s.startsWith('21')) return { k: 'inherit', c0: '#e2d2ff', c1: '#8b5cf6', ink: '#1e1046', tag: '继承' };
+  if (s.length === 6 && s[0] === '9') return { k: 'evolve', c0: '#c9f2ff', c1: '#2aa8e0', ink: '#062437', tag: '进化' };
+  if (s.length === 6 && s.startsWith('200')) return { k: 'passive', c0: '#cfe8d6', c1: '#5c9b72', ink: '#12301c', tag: '' };
+  return { k: 'normal', c0: '#ffe0a3', c1: '#ef8a24', ink: '#3a1f00', tag: '' };
+}
+const KIND_LABEL = { unique: '固有', inherit: '继承固有', evolve: '进化', passive: '被动', normal: '普通' };
+const KIND_COLOR = { unique: '#ffd54a', inherit: '#a78bfa', evolve: '#38bdf8', passive: '#6ba97f', normal: '#f0a020', bad: '#ff6a5e', compete: '#ff9ad5', conserve: '#7fd1c9' };
+
+function drawSkillPops(cam, pos, t) {
+  const active = [];
+  for (const e of DATA.events) {
+    if (e.type !== 3) continue;
+    const dtt = t - e.t;
+    if (dtt < 0 || dtt > 2.4) continue;
+    const idx = e.params[0];
+    if (!pos[idx]) continue;
+    const id = String(e.params[1]);
+    const kd = skillKind(id);
+    const name = DATA.skills[id] || '';
+    if (!name) continue;
+    // 起跑瞬间的场地/距离被动技（绿技）不弹气泡，它们不产生演出，只在右侧播报条里列
+    if (kd.k === 'passive' && dtt > 1.6) continue;
+    active.push({ dtt, idx, name, ...kd });
+  }
+  active.sort((a, b) => a.dtt - b.dtt);
+
+  // 同一匹马同一时刻可能有多个技能（如 t=0 三连发），纵向堆开，否则完全重叠成一张
+  const stack = new Map();
+  for (const s of active) {
+    const n = stack.get(s.idx) || 0;
+    stack.set(s.idx, n + 1);
+    s.slot = n;
+  }
+
+  const show = active.slice(-8);
+  const boxes = [];   // 已占用的气泡矩形，用来做屏幕空间避让
+  for (const s of show) {
+    const p = pos[s.idx];
+    const pr = cam.project({ x: p.x, y: 3.4, z: p.z });
+    if (!pr || pr.z < 6) continue;
+    const hpx = Math.max(12, Math.min(330, 4.0 * cam.f / pr.z));
+    const k = s.dtt < 0.18 ? s.dtt / 0.18 : 1;
+    const fade = s.dtt > 1.9 ? 1 - (s.dtt - 1.9) / 0.5 : 1;
+    const rise = -Math.min(46, s.dtt * 26);
+    const alpha = Math.max(0, fade) * k;
+    if (alpha <= 0.02) continue;
+    const isU = s.k === 'unique' || s.k === 'inherit' || s.k === 'evolve';
+    const fs = Math.max(11, Math.min(isU ? 19 : 17, hpx * (isU ? 0.125 : 0.11)));
+    const lift = s.slot * fs * 2.0;          // 同马多技能向上错开
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = `700 ${Math.round(fs)}px "Hiragino Sans","Microsoft YaHei",sans-serif`;
+    const label = s.tag ? s.tag + ' · ' + s.name : s.name;
+    const w = ctx.measureText(label).width + fs * 1.2;
+    const bh = fs * 1.7;
+    const bx = pr.x - w / 2;
+    let by = pr.y + rise - lift;
+    // 屏幕空间避让：不同马贴近时气泡会叠在一起，往上找空位
+    for (let gd = 0; gd < 10; gd++) {
+      const hit = boxes.find((q) => bx < q.x + q.w && bx + w > q.x && by < q.y + q.h && by + bh > q.y);
+      if (!hit) break;
+      by = hit.y - bh - 4;
+    }
+    boxes.push({ x: bx, y: by, w, h: bh });
+    const g = ctx.createLinearGradient(0, by, 0, by + fs * 1.7);
+    g.addColorStop(0, s.c0);
+    g.addColorStop(1, s.c1);
+    ctx.fillStyle = g;
+    roundRect(bx, by, w, fs * 1.7, fs * 0.5); ctx.fill();
+    ctx.strokeStyle = isU ? 'rgba(255,255,255,.95)' : 'rgba(255,255,255,.8)';
+    ctx.lineWidth = isU ? 2 : 1.4;
+    ctx.stroke();
+    // 固有技额外加一层外发光，一眼能认出来
+    if (isU) {
+      ctx.shadowColor = s.c1; ctx.shadowBlur = 12;
+      ctx.stroke(); ctx.shadowBlur = 0;
+    }
+    ctx.fillStyle = s.ink;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, pr.x, by + fs * 0.85);
+    ctx.beginPath();
+    ctx.moveTo(pr.x - fs * 0.32, by + fs * 1.68);
+    ctx.lineTo(pr.x + fs * 0.32, by + fs * 1.68);
+    ctx.lineTo(pr.x, by + fs * 2.1);
+    ctx.closePath(); ctx.fillStyle = s.c1; ctx.fill();
+    ctx.restore();
+  }
+}
+
+/* ============ 起跑失误（出迟）提示 ============
+   出迟 = 服务端 startDelay > 0.08s。回放里在起跑阶段给这些马头顶弹一个红色
+   「起跑失误」标签，几秒后淡出；跟技能气泡同一套屏幕空间避让，不互相盖住。
+   旧回放没有 horses[].badStart，就退回读 results[].delay。 */
+function isBadStart(i) {
+  const h = DATA.horses[i] || {};
+  if (typeof h.badStart === 'boolean') return h.badStart;
+  const d = Number(DATA.results?.[i]?.delay);
+  return Number.isFinite(d) && d > 0.08;
+}
+function drawBadStart(cam, pos, t) {
+  if (t > 3.4) return;                       // 只在起跑阶段出现
+  const fadeIn = Math.min(1, Math.max(0, (t - 0.15) / 0.2));
+  const fadeOut = t > 2.6 ? Math.max(0, 1 - (t - 2.6) / 0.8) : 1;
+  const alpha = Math.min(fadeIn, fadeOut);
+  if (alpha <= 0.02) return;
+  const boxes = [];
+  for (let i = 0; i < DATA.horses.length; i++) {
+    if (!isBadStart(i) || !pos[i]) continue;
+    const pr = cam.project({ x: pos[i].x, y: 3.4, z: pos[i].z });
+    if (!pr || pr.z < 6) continue;
+    const hpx = Math.max(12, Math.min(330, 4.0 * cam.f / pr.z));
+    const fs = Math.max(11, Math.min(17, hpx * 0.13));
+    const label = '起跑失误';
+    ctx.font = `800 ${Math.round(fs)}px "Hiragino Sans","Microsoft YaHei",sans-serif`;
+    const w = ctx.measureText(label).width + fs * 1.1;
+    const bh = fs * 1.55;
+    const bx = pr.x - w / 2;
+    let by = pr.y - hpx * 1.15;
+    for (let g2 = 0; g2 < 10; g2++) {
+      const hit = boxes.find((q) => bx < q.x + q.w && bx + w > q.x && by < q.y + q.h && by + bh > q.y);
+      if (!hit) break;
+      by = hit.y - bh - 4;
+    }
+    boxes.push({ x: bx, y: by, w, h: bh });
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    const g = ctx.createLinearGradient(0, by, 0, by + bh);
+    g.addColorStop(0, '#ff6a5e'); g.addColorStop(1, '#c62f22');
+    ctx.fillStyle = g;
+    roundRect(bx, by, w, bh, fs * 0.45); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, pr.x, by + bh / 2);
+    ctx.beginPath();
+    ctx.moveTo(pr.x - fs * 0.3, by + bh);
+    ctx.lineTo(pr.x + fs * 0.3, by + bh);
+    ctx.lineTo(pr.x, by + bh + fs * 0.4);
+    ctx.closePath(); ctx.fillStyle = '#c62f22'; ctx.fill();
+    ctx.restore();
+  }
+}
+
+/* ============ 追比 / 温存 头顶徽章 ============
+   引擎事件直给：COMPETE_FIGHT(5)=追比、STAMINA_KEEP(9)=温存。
+   事件带的 params[0] 是 scenario 索引，和 horses[] 对齐。
+   在事件发生后短暂显示小徽章，替代被 recent 截断的播报条。 */
+let _ccIdx = null;
+function ccIndex() {
+  if (_ccIdx) return _ccIdx;
+  const idx = (DATA.horses || []).map(() => []);
+  for (const e of DATA.events || []) {
+    const si = e.params?.[0];
+    if (!Number.isInteger(si) || !idx[si]) continue;
+    if (e.type === 5) idx[si].push({ t: e.t, label: '追比', c0: '#ff8ad0', c1: '#d63f9e' });
+    else if (e.type === 9) idx[si].push({ t: e.t, label: '温存', c0: '#7fe3d6', c1: '#2f9e90' });
+  }
+  for (const arr of idx) arr.sort((a, b) => a.t - b.t);
+  _ccIdx = idx;
+  return idx;
+}
+function drawCompeteConserve(cam, pos, t) {
+  const idx = ccIndex();
+  const WIN = 1.9;
+  const boxes = [];
+  for (let i = 0; i < idx.length; i++) {
+    if (!idx[i].length || !pos[i]) continue;
+    let hit = null;
+    for (const ev of idx[i]) {
+      if (ev.t <= t && t - ev.t < WIN) hit = ev;
+      if (ev.t > t) break;
+    }
+    if (!hit) continue;
+    const alpha = Math.min(1, (WIN - (t - hit.t)) / 0.5);
+    if (alpha <= 0.03) continue;
+    const pr = cam.project({ x: pos[i].x, y: 3.0, z: pos[i].z });
+    if (!pr || pr.z < 6) continue;
+    ctx.font = '800 11px "Hiragino Sans","Microsoft YaHei",sans-serif';
+    const w = ctx.measureText(hit.label).width + 12;
+    const bh = 16;
+    const bx = pr.x - w / 2;
+    let by = pr.y - 30;
+    for (let g = 0; g < 8; g++) {
+      const hitBox = boxes.find((q) => bx < q.x + q.w && bx + w > q.x && by < q.y + q.h && by + bh > q.y);
+      if (!hitBox) break;
+      by = hitBox.y - bh - 3;
+    }
+    boxes.push({ x: bx, y: by, w, h: bh });
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    const g = ctx.createLinearGradient(0, by, 0, by + bh);
+    g.addColorStop(0, hit.c0); g.addColorStop(1, hit.c1);
+    ctx.fillStyle = g;
+    roundRect(bx, by, w, bh, 8); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(hit.label, pr.x, by + bh / 2);
+    ctx.restore();
+  }
+}
+
+/* ============ 天气前景：雨丝 / 雪花 ============ */
+function drawWeather(cam, t) {
+  const W = cam.W, H = cam.H;
+  if (WX.rain) {
+    // 斜雨：屏幕空间斜线，按时间滚动
+    ctx.save();
+    ctx.strokeStyle = 'rgba(198,220,238,.22)';
+    ctx.lineWidth = 0.9;
+    const sp = 1500;
+    for (let i = 0; i < 330; i++) {
+      const rx = ((i * 7919) % 997) / 997;
+      const ry = ((i * 104729) % 991) / 991;
+      const y = ((ry * (H + 240) + t * sp) % (H + 240)) - 120;
+      const x = ((rx * (W + 160) + y * 0.20) % (W + 160)) - 80;
+      const len = 16 + (i % 5) * 10;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - len * 0.20, y + len);
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.fillStyle = 'rgba(118,146,172,.12)';
+    ctx.fillRect(0, 0, W, H);
+  } else if (WX.snow) {
+    ctx.save();
+    for (let i = 0; i < 160; i++) {
+      const rx = ((i * 7919) % 997) / 997;
+      const ry = ((i * 104729) % 991) / 991;
+      const sp = 42 + (i % 7) * 15;
+      const sway = Math.sin(t * (0.7 + (i % 5) * 0.23) + i * 1.7) * (12 + (i % 9) * 4);
+      const y = ((ry * (H + 100) + t * sp) % (H + 100)) - 50;
+      const x = ((rx * (W + 80) + sway) % (W + 80)) - 40;
+      const r = 0.9 + (i % 6) * 0.5;
+      ctx.globalAlpha = 0.34 + (i % 5) * 0.11;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+    }
+    ctx.restore();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = 'rgba(222,232,242,.09)';
+    ctx.fillRect(0, 0, W, H);
+  } else if (WX.cloudy) {
+    ctx.fillStyle = 'rgba(120,132,146,.06)';
+    ctx.fillRect(0, 0, W, H);
+  }
+  // 泥地/湿滑：地面上扬的薄雾
+  if (WX.mud || WX.wet) {
+    const gy = horizonY(cam);
+    const g2 = ctx.createLinearGradient(0, Math.max(0, gy), 0, H);
+    g2.addColorStop(0, 'rgba(190,175,150,0)');
+    g2.addColorStop(1, WX.mud ? 'rgba(150,125,95,.13)' : 'rgba(190,205,215,.10)');
+    ctx.fillStyle = g2;
+    ctx.fillRect(0, Math.max(0, gy), W, H - Math.max(0, gy));
+  }
+}
+
+/* 右侧技能播报条：气泡会飘会重叠，这里保证「这一场发动的每个技能都留痕」 */
+function drawSkillFeed(W, H, t) {
+  const list = [];
+  for (const e of DATA.events) {
+    if (e.type !== 3) continue;
+    if (e.t > t) continue;
+    const id = String(e.params[1]);
+    const name = DATA.skills[id];
+    if (!name) continue;
+    const kd = skillKind(id);
+    list.push({ t: e.t, idx: e.params[0], name, ...kd });
+  }
+  // 追比 / 温存：引擎事件直给，留痕到播报条。
+  // COMPETE_FIGHT(5) 成对出现（同一时刻两匹马各一条），这里每匹各记一条「追比」；
+  // STAMINA_KEEP(9) 记「进入温存」。两个事件在终盘密集，交给 recent 截断即可。
+  for (const e of DATA.events) {
+    if (e.t > t) continue;
+    if (e.type === 5) {
+      const nm = DATA.horses[e.params?.[0]]?.name;
+      if (nm) list.push({ t: e.t, idx: e.params[0], name: nm + ' 追比', k: 'compete', c: '#ff9ad5' });
+    } else if (e.type === 9) {
+      const nm = DATA.horses[e.params?.[0]]?.name;
+      if (nm) list.push({ t: e.t, idx: e.params[0], name: nm + ' 温存', k: 'conserve', c: '#7fd1c9' });
+    }
+  }
+  // 起跑失误也留痕：合成一条 t=0 的日志项，用 bad 类型标红
+  if (t >= 0) {
+    for (let i = 0; i < DATA.horses.length; i++) {
+      if (isBadStart(i)) list.push({ t: 0, idx: i, name: '起跑失误', k: 'bad', c: '#ff6a5e' });
+    }
+  }
+  // 按时间排序，保证起跑失误(0s)在最前、终盘事件在后
+  list.sort((a, b) => a.t - b.t);
+  if (!list.length) return;
+  // 窄屏（手机竖屏）面板要收：固定 214px 在 420px 的画面上占了一半，赛道全被挡住
+  const narrow = W < 560;
+  const recent = list.slice(-(narrow ? 4 : 6));
+  const pad = narrow ? 8 : 10, rowH = narrow ? 16 : 21, headH = narrow ? 18 : 22;
+  const wid = narrow ? Math.min(178, Math.max(140, W * 0.42)) : 214;
+  const hgt = headH + recent.length * rowH + pad * 0.6;
+  const x = W - wid - (narrow ? 8 : 12), y = narrow ? 74 : 96;
+  ctx.save();
+  ctx.globalAlpha = 0.9;
+  ctx.fillStyle = 'rgba(6,12,20,.72)';
+  roundRect(x, y, wid, hgt, 8); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(255,255,255,.5)';
+  ctx.font = `600 ${narrow ? 9.5 : 10.5}px ui-monospace,Consolas,monospace`;
+  ctx.fillText('SKILL LOG', x + pad, y + headH * 0.62);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = 'rgba(255,255,255,.34)';
+  ctx.fillText(list.length + ' 次', x + wid - pad, y + headH * 0.62);
+
+  recent.forEach((s, k2) => {
+    const yy = y + headH + k2 * rowH;
+    const fresh = t - s.t < 1.6;
+    if (fresh) {
+      ctx.globalAlpha = 0.10 + 0.10 * (1 - (t - s.t) / 1.6);
+      ctx.fillStyle = KIND_COLOR[s.k];
+      roundRect(x + 4, yy - rowH / 2 + 1, wid - 8, rowH - 2, 4); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    // 类型色条
+    ctx.fillStyle = KIND_COLOR[s.k];
+    ctx.fillRect(x + pad, yy - 6, 2.5, 12);
+    // 时间
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(255,255,255,.40)';
+    ctx.font = `500 ${narrow ? 8.5 : 9.5}px ui-monospace,Consolas,monospace`;
+    ctx.fillText(s.t.toFixed(1) + 's', x + pad + 8, yy + 0.5);
+    // 技能名（起跑失误始终标红；追比/温存用各自的颜色）
+    ctx.fillStyle = s.k === 'bad' ? '#ff8b80' : s.k === 'compete' ? '#ffb3e0' : s.k === 'conserve' ? '#a6e3db' : s.k === 'passive' ? 'rgba(255,255,255,.55)' : (fresh ? '#fff' : 'rgba(255,255,255,.78)');
+    const nfs = narrow ? (s.k === 'unique' ? 10 : 9.5) : (s.k === 'unique' ? 11.5 : 11);
+    ctx.font = `600 ${nfs}px "Hiragino Sans","Microsoft YaHei",sans-serif`;
+    let nm = s.name;
+    while (ctx.measureText(nm).width > wid - (narrow ? 74 : 96) && nm.length > 3) nm = nm.slice(0, -1);
+    if (nm !== s.name) nm += '…';
+    ctx.fillText(nm, x + pad + 38, yy + 0.5);
+    // 马序号
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(255,255,255,.34)';
+    ctx.font = `500 ${narrow ? 8.5 : 9.5}px ui-monospace,Consolas,monospace`;
+    ctx.fillText('#' + (DATA.horses[s.idx]?.frame ?? '?'), x + wid - pad, yy + 0.5);
+  });
+  ctx.restore();
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+/* ============ HUD ============ */
+function drawHUD(cam, pos, t) {
+  const W = cam.W, H = cam.H;
+  const lead = pos.reduce((a, b) => (!a || (b && b.d > a.d) ? b : a), null);
+  const done = lead ? Math.min(lead.d, TOTAL) : 0;
+
+  // 左上信息卡
+  ctx.save();
+  const narrow = W < 560;
+  const cw = narrow ? 168 : 232, ch = narrow ? 50 : 62;
+  const cx0 = narrow ? 10 : 16, cy0 = narrow ? 10 : 14;
+  ctx.fillStyle = 'rgba(8,14,20,.62)';
+  roundRect(cx0, cy0, cw, ch, 10); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,.10)'; ctx.lineWidth = 1; ctx.stroke();
+
+  ctx.fillStyle = '#e9f0f8';
+  ctx.font = `700 ${narrow ? 19 : 24}px ui-monospace,"SF Mono",Consolas,monospace`;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  ctx.fillText(t.toFixed(1), cx0 + (narrow ? 10 : 14), cy0 + (narrow ? 24 : 30));
+  const tw = ctx.measureText(t.toFixed(1)).width;
+  ctx.fillStyle = '#7f8da1'; ctx.font = `600 ${narrow ? 10 : 12}px sans-serif`;
+  ctx.fillText('s', cx0 + (narrow ? 12 : 16) + tw, cy0 + (narrow ? 24 : 30));
+
+  // 阶段
+  const phase = done >= SPURT_FROM ? '終盤' : done >= TOTAL / 3 ? '中盤' : '序盤';
+  const pcol = phase === '終盤' ? '#ffb43a' : phase === '中盤' ? '#8fd3a6' : '#8fa8c4';
+  ctx.fillStyle = pcol; ctx.font = `700 ${narrow ? 10.5 : 12}px sans-serif`;
+  ctx.textAlign = 'right';
+  ctx.fillText(phase, cx0 + cw - (narrow ? 10 : 14), cy0 + (narrow ? 23 : 29));
+
+  // 进度条
+  const bx = cx0 + (narrow ? 10 : 14), by = cy0 + (narrow ? 32 : 40), bw = cw - (narrow ? 20 : 28), bh = 6;
+  ctx.fillStyle = 'rgba(255,255,255,.13)';
+  roundRect(bx, by, bw, bh, 3); ctx.fill();
+  const pg = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+  pg.addColorStop(0, '#4fbf85'); pg.addColorStop(1, '#e8c53a');
+  ctx.fillStyle = pg;
+  roundRect(bx, by, Math.max(3, bw * (done / TOTAL)), bh, 3); ctx.fill();
+
+  ctx.fillStyle = '#93a2b6'; ctx.font = `600 ${narrow ? 10 : 11}px sans-serif`;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillText(`${Math.round(done)} / ${TOTAL}m`, bx, by + (narrow ? 8 : 10));
+  ctx.restore();
+
+  // 底部名次条
+  drawRankBar(cam, pos, t);
+}
+
+/* 最早冲线时刻（FINISH 面板按这个时间淡入） */
+let FIN_T = Infinity;
+for (let i = 0; i < DATA.f.length; i++) {
+  if (DATA.f[i].some((h) => h && h[0] >= TOTAL)) { FIN_T = DATA.t[i]; break; }
+}
+function drawRankBar(cam, pos, t) {
+  const W = cam.W, H = cam.H;
+  const rank = pos.map((p, i) => ({ p, i })).filter((o) => o.p).sort((a, b) => b.p.d - a.p.d);
+  const n = rank.length || 1;
+  const bh = W < 560 ? 48 : 58;
+  // 居中均分：之前固定从 x=12 起排，格子多的时候最后一两格会被右边缘切掉
+  const cellW = Math.min(122, (W - 16) / n);
+  const x0 = Math.max(6, (W - cellW * n) / 2);
+  // 手机竖屏 12 匹挤在 400px 里，一格不到 35px：只留头像，点得到就行，文字全糊
+  const compact = cellW < 64;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(6,10,16,.72)';
+  ctx.fillRect(0, H - bh, W, bh);
+  ctx.fillStyle = 'rgba(255,255,255,.06)';
+  ctx.fillRect(0, H - bh, W, 1);
+
+  rank.forEach((o, k) => {
+    const h = DATA.horses[o.i];
+    const x = x0 + k * cellW, y = H - bh + 9;
+    HIT.cells.push({ i: o.i, x: x - 4, y: H - bh, w: cellW, h: bh });
+    const isFol = focus === o.i;
+    if (isFol) {   // 跟随目标：整格淡金底 + 顶边亮线，一眼知道镜头跟着谁
+      ctx.fillStyle = 'rgba(255,213,74,.15)';
+      ctx.fillRect(x - 4, H - bh + 2, cellW - 2, bh - 4);
+      ctx.fillStyle = 'rgba(255,213,74,.9)';
+      ctx.fillRect(x - 4, H - bh + 2, cellW - 2, 2);
+    }
+    const im = iconOf(h.charaId);
+    const rad = compact ? Math.max(9, Math.min(18, (cellW - 4) / 2)) : 18;
+    const d = rad * 2;
+    const ix = compact ? x + (cellW - d) / 2 : x;
+    const cxx = ix + rad, cyy = compact ? y + rad - 2 : y + 18;
+    // 头像圆（圆环颜色 = 跟随金 / 名次金 / NPC 蓝虚 / 跑法色）
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cxx, cyy, rad, 0, 7); ctx.closePath();
+    ctx.fillStyle = 'rgba(255,255,255,.10)'; ctx.fill();
+    ctx.clip();
+    if (im) {
+      ctx.drawImage(im.img, ix, cyy - rad, d, d);
+    }
+    ctx.restore();
+    ctx.beginPath(); ctx.arc(cxx, cyy, rad, 0, 7);
+    const gold = isFol || k === 0;
+    ctx.strokeStyle = gold ? 'rgba(255,213,74,.95)'
+      : h.npc ? 'rgba(130,190,255,.78)'
+      : (styleCol[h.style] || 'rgba(255,255,255,.22)');
+    ctx.lineWidth = gold ? 2.4 : 1.6;
+    if (h.npc && !gold) ctx.setLineDash([3, 3]);   // NPC 虚线环，和玩家马区分
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 名次
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = k === 0 ? '#ffd54a' : 'rgba(255,255,255,.72)';
+    ctx.font = `800 ${k === 0 ? 15 : 13}px sans-serif`;
+    ctx.fillText(String(k + 1), compact ? ix - 3 : x + 3, y + 5);
+
+    if (compact) return;
+
+    // 名字 + 差距
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    // NPC 用灰色名，和玩家马分开（否则一串同名「小栗帽」看不出哪个是补的）
+    ctx.fillStyle = h.npc ? 'rgba(255,255,255,.62)' : '#fff';
+    ctx.font = '700 12px "Hiragino Sans","Microsoft YaHei",sans-serif';
+    ctx.fillText(h.name.slice(0, 5), x + 42, y + 14);
+    const gap = rank[0].p.d - o.p.d;
+    if (h.npc) {
+      ctx.fillStyle = 'rgba(130,190,255,.9)';
+      ctx.font = '700 10px ui-monospace,Consolas,monospace';
+      ctx.fillText('NPC', x + 42, y + 29);
+    } else if (isDupName(h)) {
+      // 同马主同马：名字一模一样，这行把评价分顶上去（否则看三条名字没区别）
+      ctx.fillStyle = 'rgba(255,213,74,.9)';
+      ctx.font = '700 10.5px ui-monospace,Consolas,monospace';
+      ctx.fillText('评价 ' + (h.rankScore || h.score || h.frame), x + 42, y + 29);
+    } else {
+      ctx.fillStyle = k === 0 ? 'rgba(255,213,74,.9)' : 'rgba(255,255,255,.58)';
+      ctx.font = '600 11px ui-monospace,Consolas,monospace';
+      ctx.fillText(k === 0 ? 'LEAD' : '-' + gap.toFixed(1) + 'm', x + 42, y + 29);
+    }
+  });
+  ctx.restore();
+}
+
+/* 终盘提示横幅 */
+function drawSpurtBanner(cam, t, leadD) {
+  const startT = DATA.t.find((_, i) => (DATA.f[i][0] && DATA.f[i][0][0] >= SPURT_FROM));
+  void startT;
+  const k = leadD - SPURT_FROM;
+  if (k < 0 || k > 90) return;
+  const a = k < 14 ? k / 14 : Math.max(0, 1 - (k - 60) / 30);
+  if (a <= 0) return;
+  const W = cam.W;
+  ctx.save();
+  ctx.globalAlpha = a;
+  // 窄屏：技能日志占了右上，横幅往下挪，不然压成一团
+  const narrow = W < 560;
+  const y = narrow ? 168 : 104;
+  const w = narrow ? 170 : 210, x = W / 2 - w / 2;
+  // 先铺一层深色底：雪天/雨天背景很亮，纯渐变横幅会糊成一片看不见
+  ctx.fillStyle = 'rgba(8,6,4,.52)';
+  roundRect(x - 8, y - 5, w + 16, 40, 10); ctx.fill();
+  const g = ctx.createLinearGradient(x, 0, x + w, 0);
+  g.addColorStop(0, 'rgba(255,160,50,.10)');
+  g.addColorStop(0.5, 'rgba(255,168,60,.96)');
+  g.addColorStop(1, 'rgba(255,160,50,.10)');
+  ctx.fillStyle = g;
+  ctx.fillRect(x, y, w, 30);
+  ctx.fillStyle = '#2a1200';
+  ctx.font = `800 ${narrow ? 13 : 16}px "Hiragino Sans","Microsoft YaHei",sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('终盘 · 最后冲刺', W / 2, y + (narrow ? 12 : 15));
+  ctx.restore();
+}
+
+/* 冲线定格 */
+function drawFinish(cam, t) {
+  const k = Math.max(0, Math.min(1, (t - FIN_T - 0.35) / 0.45));
+  if (k <= 0) return;
+  const W = cam.W, H = cam.H;
+  ctx.save();
+  // 白色闪光
+  if (k < 1) {
+    ctx.globalAlpha = (1 - k) * 0.55;
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+  }
+  ctx.globalAlpha = k;
+  // 面板放右侧，不挡冲线画面
+  const panelW = Math.min(360, W - 40), panelH = 196;
+  const px = W - panelW - 26, py = 96;
+  ctx.fillStyle = 'rgba(8,14,22,.94)';
+  roundRect(px, py, panelW, panelH, 14); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,213,74,.55)'; ctx.lineWidth = 1.6; ctx.stroke();
+
+  ctx.fillStyle = '#ffd54a';
+  ctx.font = '800 12px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  ctx.fillText('F I N I S H', px + 22, py + 26);
+
+  // 前三
+  const order = DATA.horses.map((h, i) => ({ h, i, r: DATA.results[i] }))
+    .sort((a, b) => (a.r?.order ?? 99) - (b.r?.order ?? 99)).slice(0, 3);
+  order.forEach((o, k2) => {
+    const yy = py + 46 + k2 * 46;
+    const im = iconOf(o.h.charaId);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = k2 === 0 ? '#ffd54a' : 'rgba(255,255,255,.6)';
+    ctx.font = `800 ${k2 === 0 ? 20 : 16}px ui-monospace,Consolas,monospace`;
+    ctx.fillText(String(k2 + 1), px + 20, yy + 15);
+    if (im) ctx.drawImage(im.img, px + 46, yy - 2, 30, 30);
+    ctx.fillStyle = '#fff';
+    ctx.font = `700 ${k2 === 0 ? 15 : 13.5}px "Hiragino Sans","Microsoft YaHei",sans-serif`;
+    ctx.fillText(o.h.name, px + 84, yy + 14);
+    const sub = subLabel(o.h);
+    if (sub) {
+      ctx.fillStyle = isDupName(o.h) ? 'rgba(255,213,74,.9)' : 'rgba(255,255,255,.5)';
+      ctx.font = '600 10.5px "Hiragino Sans","Microsoft YaHei",sans-serif';
+      ctx.fillText(sub, px + 84, yy + 29);
+    }
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(255,255,255,.62)';
+    ctx.font = '600 11.5px ui-monospace,Consolas,monospace';
+    const gap = k2 === 0 ? '' : '+' + (o.r?.diff ?? 0).toFixed(2) + 's';
+    ctx.fillText(gap, px + panelW - 22, yy + 14);
+  });
+  ctx.restore();
+}
+
+/* ============ 主绘制 ============ */
+function draw(dt) {
+  const W = VW, H = VH;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);   // 每帧重置：后续都用 CSS 像素坐标
+  HIT.horses.length = 0; HIT.cells.length = 0;
+  const TEND = DATA.t[DATA.t.length - 1];
+  const fi = frameIndexAt(tNow);
+  const t0 = DATA.t[fi], t1 = DATA.t[Math.min(fi + 1, DATA.t.length - 1)];
+  const fr = t1 > t0 ? Math.max(0, Math.min(1, (tNow - t0) / (t1 - t0))) : 0;
+
+  // 插值在 horsePos 内部做（Hermite，速度连续），这里不再二次线性插值
+  const pos = DATA.horses.map((_, i) => horsePos(i, fi, fr));
+  const lead = pos.reduce((a, b) => (!a || (b && b.d > a.d) ? b : a), null);
+
+  let cam;
+  let camHorse = null;   // 这一帧跟的是哪匹马（画 HUD 高亮用）
+  if (camMode === 'chase') {
+    // 镜头锚点必须用「连续量」。
+    // 之前用"排序后第 N 名那匹马"当锚点，两匹马交替超车的瞬间锚点会从一匹马
+    // 跳到另一匹（可能相距十几米），镜头就抽一下。改成马群距离的「样本中位数」
+    // （连续的标量）＋横向偏移均值，锚点随马群平滑移动，不会阶跃。
+    // 跟随某匹马时（点马 / 点名次条），锚点直接换成那匹马自己的距离 + 车道。
+    let dMid, latMid, tauD = 0.28, tauL = 0.45;
+    const fp = focus != null ? pos[focus] : null;
+    if (fp) {
+      camHorse = focus;
+      const s = sampleAt(fp.d);
+      dMid = fp.d;
+      latMid = (fp.x - s.x) * s.nx + (fp.z - s.z) * s.nz;
+      tauD = 0.10; tauL = 0.10;   // 跟单马要跟手，慢了它就跑到画面边上
+    } else {
+      const ds = pos.filter(Boolean).map((p) => p.d).sort((a, b) => a - b);
+      dMid = ds.length ? ds[ds.length >> 1] : 0;
+      let latSum = 0, latN = 0;
+      for (const p of pos) {
+        if (!p) continue;
+        const s = sampleAt(p.d);
+        latSum += (p.x - s.x) * s.nx + (p.z - s.z) * s.nz;   // 沿赛道法线方向的偏移
+        latN++;
+      }
+      latMid = latN ? latSum / latN : 0;
+    }
+
+    // 时间常数统一用「秒」，帧率变化时平滑速度才一致（原来按帧数 lerp，60fps 和 15fps 手感和速度完全不同）
+    const ST = Math.max(0, Math.min(0.1, dt || 0.016));
+    if (camState.d == null) { camState.d = dMid; camState.lat = latMid; }
+    camState.d += (dMid - camState.d) * (1 - Math.exp(-ST / tauD));
+    camState.lat += (latMid - camState.lat) * (1 - Math.exp(-ST / tauL));
+    dMid = camState.d;
+
+    const ks = sampleAt(dMid);
+    const tg = { x: ks.x + ks.nx * camState.lat, y: 1.1, z: ks.z + ks.nz * camState.lat };
+    if (!smoothT) smoothT = { ...tg };
+    smoothT.x += (tg.x - smoothT.x) * (1 - Math.exp(-ST / 0.16));
+    smoothT.y += (tg.y - smoothT.y) * (1 - Math.exp(-ST / 0.16));
+    smoothT.z += (tg.z - smoothT.z) * (1 - Math.exp(-ST / 0.16));
+
+    const OUT = W_TRACK * CAM.out;
+    // 机位不能越过终点：停在门前 CAM.stop 米处，看着马冲过去
+    // 跟单马时镜头收近一点（32m 太远，像在看直播而不是跟着它跑）
+    const camD = Math.max(-CAM.start, Math.min(dMid - CAM.back * (focus != null ? 0.78 : 1), TOTAL - CAM.stop));
+    const c0 = sampleAt(camD);
+    // 收尾推近要做成渐变：原来是布尔台阶，最后一刻镜头高度瞬间掉 18%，会明显顿一下
+    const tk = lead ? Math.max(0, Math.min(1, (lead.d - (TOTAL - 70)) / 40)) : 0;
+    const tight = 1 - 0.18 * tk;
+    const eA = { x: c0.x + c0.nx * OUT, y: CAM.y * tight, z: c0.z + c0.nz * OUT };
+
+    // 起跑机位：从起点后上方看闸门（跟着跑就看不到闸门了，它在身后）
+    const cb = sampleAt(-34);
+    const st0 = sampleAt(7);
+    const eB = { x: cb.x + cb.nx * 26, y: 19, z: cb.z + cb.nz * 26 };
+    const tB = { x: st0.x, y: 1.2, z: st0.z };
+    const w = Math.max(0, Math.min(1, (tNow - 1.0) / 1.1));
+    const lerp3 = (p, q, m) => ({ x: p.x + (q.x - p.x) * m, y: p.y + (q.y - p.y) * m, z: p.z + (q.z - p.z) * m });
+    cam = makeCam(lerp3(eB, eA, w), lerp3(tB, smoothT, w), 40 + (CAM.fov - 40) * w, W, H);
+  } else {
+    let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+    for (const p of PATH) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
+    const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+    // 需要覆盖的垂直跨度：赛道纵深，或横向按画幅比例反推
+    const vSpan = Math.max(z1 - z0, (x1 - x0) * (H / W)) * 1.22;
+    // 焦距既然按宽度定，机位高度也要按同一把尺子反推（16:9 下与原来的值一致）
+    const kTop = Math.tan((55 * Math.PI / 180) / 2) * (16 / 9);
+    const eyeY = vSpan * (W / H) / (2 * kTop);
+    const back = vSpan * 0.12;
+    cam = makeCam({ x: cx, y: eyeY, z: cz - back }, { x: cx, y: 0, z: cz }, 55, W, H);
+  }
+
+  // 天空 → 地面 → 远山（贴地平线）
+  ctx.fillStyle = '#0d141c'; ctx.fillRect(0, 0, W, H);
+  drawSky(cam);
+  drawGround(cam);
+  drawHills(cam);
+
+  // 场地附件（远→近）
+  drawBoards(cam);
+  drawLaneLines(cam);
+  drawFences(cam);
+  drawDistanceBoards(cam);
+  drawGoal(cam, lead && lead.d >= TOTAL - 3 ? 1 : 0);
+  drawGate(cam, tNow);
+
+  // 马 + 特效
+  drawHorses(cam, pos, tNow);
+  drawSkillPops(cam, pos, tNow);
+  drawBadStart(cam, pos, tNow);
+  drawCompeteConserve(cam, pos, tNow);
+  drawSpurtBanner(cam, tNow, lead ? lead.d : 0);
+
+  // 天气前景（雨雪盖在马和地面上，但不盖 HUD）
+  drawWeather(cam, tNow);
+
+  // 暗角
+  const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.32, W / 2, H / 2, Math.max(W, H) * 0.78);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(1, 'rgba(0,0,0,.42)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+
+  drawHUD(cam, pos, tNow);
+  drawSkillFeed(W, H, tNow);
+  drawFinish(cam, tNow);
+
+  // __JERK 调试：输出镜头运动的二阶差分（抖动指标），?rec=1 开启
+  if (Q.get('rec')) {
+    const e = cam.eye;
+    const L = (window.__CAM || (window.__CAM = []));
+    L.push([e.x, e.y, e.z]);
+    if (L.length >= 3) {
+      const n = L.length, a = L[n - 3], b = L[n - 2], c = L[n - 1];
+      const j = Math.hypot(c[0] - 2 * b[0] + a[0], c[1] - 2 * b[1] + a[1], c[2] - 2 * b[2] + a[2]);
+      const J = (window.__JERK || (window.__JERK = { n: 0, sum: 0, max: 0, over: 0, over1: 0 }));
+      J.n++; J.sum += j;
+      if (j > J.max) J.max = j;
+      if (j > 0.25) J.over++;
+      if (j > 1.0) J.over1++;
+      document.getElementById('clock').dataset.jerk = JSON.stringify(J);
+    }
+  }
+  document.getElementById('clock').textContent = `${tNow.toFixed(1)} / ${TEND.toFixed(1)}s`;
+  document.getElementById('seek').value = String(Math.round(tNow / TEND * 1000));
+}
+
+/* ============ 循环 ============ */
+let last = 0;
+function loop(ts) {
+  if (!last) last = ts;
+  const dt = Math.min(0.1, (ts - last) / 1000); last = ts;
+  if (playing) {
+    tNow += dt * rate;
+    if (tNow >= DATA.t.at(-1)) { tNow = DATA.t.at(-1); playing = false; document.getElementById('play').textContent = '▶ 播放'; }
+  }
+  draw(dt);
+  requestAnimationFrame(loop);
+}
+// __SIM：一次性跑完整场（固定 60fps）导出镜头抖动统计，用于离线验证
+if (Q.get('sim')) {
+  const N = Number(Q.get('sim')) || 3600;
+  const TEND2 = DATA.t[DATA.t.length - 1];
+  const step = TEND2 / N;
+  tNow = 0;
+  for (let k = 0; k < N; k++) { tNow = k * step; draw(step); }
+  const J = window.__JERK || {};
+  document.getElementById('clock').textContent = 'SIM ' + JSON.stringify(J);
+} else {
+  requestAnimationFrame(loop);
+}
+
+document.getElementById('play').onclick = (e) => {
+  playing = !playing;
+  if (playing && tNow >= DATA.t.at(-1)) tNow = 0;
+  e.target.textContent = playing ? '❚❚ 暂停' : '▶ 播放';
+};
+document.getElementById('seek').oninput = (e) => {
+  tNow = Number(e.target.value) / 1000 * DATA.t.at(-1);
+};
+document.getElementById('cam').onclick = (e) => {
+  camMode = camMode === 'chase' ? 'top' : 'chase';
+  e.target.textContent = camMode === 'chase' ? '追尾' : '全景';
+};
+
+/* ---------- 跟拍目标 ---------- */
+function updateFollowBtn() {
+  const b = document.getElementById('fol');
+  if (!b) return;
+  const h = focus != null ? DATA.horses[focus] : null;
+  b.textContent = h ? '跟 ' + h.name.slice(0, 4) : '跟马群';
+  b.classList.toggle('on', !!h);
+}
+function setFocus(i) {
+  focus = (i == null || i === focus) ? null : i;
+  // 全景模式下点马要自动切回跟拍，否则点了没反应（镜头还在天上）
+  if (focus != null && camMode !== 'chase') {
+    camMode = 'chase';
+    const cb = document.getElementById('cam');
+    if (cb) cb.textContent = '追尾';
+  }
+  // 切目标要瞬间到位：否则镜头从上一匹慢慢滑过去，中间几秒全是赛道空镜
+  camState.d = null;
+  smoothT = null;
+  updateFollowBtn();
+}
+updateFollowBtn();
+document.getElementById('fol').onclick = () => setFocus(null);
+
+/* 点画面里的马 / 底部名次条切换跟拍；点空白回马群。
+   手机上没有 hover，热区在 drawHorses / drawRankBar 里每帧重建。 */
+(function bindPick() {
+  let down = null;
+  CV.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY }; });
+  CV.addEventListener('pointerup', (e) => {
+    if (!down) return;
+    const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+    down = null;
+    if (moved > 9) return;         // 拖拽/滑动手势不算点击
+    const r = CV.getBoundingClientRect();
+    const px = (e.clientX - r.left) * (VW / r.width);
+    const py = (e.clientY - r.top) * (VH / r.height);
+    for (const c of HIT.cells) {
+      if (px >= c.x && px <= c.x + c.w && py >= c.y && py <= c.y + c.h) return setFocus(c.i);
+    }
+    let best = null, bestA = Infinity;
+    for (const h of HIT.horses) {
+      if (px >= h.x && px <= h.x + h.w && py >= h.y && py <= h.y + h.h) {
+        const a = h.w * h.h;
+        if (a < bestA) { bestA = a; best = h; }
+      }
+    }
+    setFocus(best ? best.i : null);
+  });
+})();
+document.getElementById('rate').onclick = (e) => {
+  rate = rate === 1 ? 2 : rate === 2 ? 4 : 1;
+  e.target.textContent = rate + 'x';
+};
+</script>
+</body>
+</html>
