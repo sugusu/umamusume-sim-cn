@@ -352,7 +352,7 @@ function sampleAt(d) {
     const p = PATH[0];
     return { x: p.x + p.dx * d, z: p.z + p.dz * d, nx: p.dz, nz: -p.dx, dx: p.dx, dz: p.dz };
   }
-  // 必须按米做线性插值。原来用 Math.round 取整，相机沿赛道前进时
+  // ⭐ 必须按米做线性插值。原来用 Math.round 取整，相机沿赛道前进时
   // 每 1 米「跳」一下（60fps 下大约每 3 帧跳一次），这就是屏幕抖动的根源。
   const x = Math.max(0, Math.min(PATH_LEN - 1, d));
   const i = Math.floor(x), f = x - i;
@@ -1566,7 +1566,7 @@ function draw(dt) {
   let cam;
   let camHorse = null;   // 这一帧跟的是哪匹马（画 HUD 高亮用）
   if (camMode === 'chase') {
-    // 镜头锚点必须用「连续量」。
+    // ⭐ 镜头锚点必须用「连续量」。
     // 之前用"排序后第 N 名那匹马"当锚点，两匹马交替超车的瞬间锚点会从一匹马
     // 跳到另一匹（可能相距十几米），镜头就抽一下。改成马群距离的「样本中位数」
     // （连续的标量）＋横向偏移均值，锚点随马群平滑移动，不会阶跃。

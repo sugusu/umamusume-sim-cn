@@ -5,6 +5,10 @@ data/replays/
 data/icons/
 data/stats.json
 data/npcfill-probe.json
+data/account.json
+data/cookies.json
+data/codes-cache.json
+data/current-url.txt
 out/
 logs/
 _dl/

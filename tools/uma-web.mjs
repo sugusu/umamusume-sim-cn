@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* 搭档 ID → 马娘数据 的本地服务
+/* 搭档 ID → 马娘数据 的本地服务（网页 + QQ 工具共用一套接口）
  *
  * 启动：node tools/uma-web.mjs
  * 打开：http://127.0.0.1:8799
@@ -10,14 +10,13 @@
  *
  * 接口：
  *   GET  /                 页面
- *   GET  /api/health       会话是否还活着
- *   POST /api/resolve      { codes: ["123456789", ...] } → 每匹马的完整数据
- *   POST /api/sim          { courseId, weather, ... , umas: [...] } → 后端跑 N 场
+ *   GET  /api/health       会话是否还活着（QQ 工具启动前自检用）
+ *   POST /api/resolve      { codes: ["000000000", ...] } → 每匹马的完整数据
+ *   POST /api/sim          { courseId, weather, ... , umas: [...] } → 后端跑 N 场（QQ 工具用）
  *   GET  /api/courses      赛道表（Node 侧权威版，和前端一致）
  */
 import http from 'node:http';
 import fs from 'node:fs';
-import os from 'node:os';
 import zlib from 'node:zlib';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -25,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { toSimHorse } from './partner.mjs';
 import { connect } from './_session.mjs';
 import { runRaceOnce, listCourses } from '../dist/sim.mjs';
-import { runOneReal, pickInstance, padField, horseKeyOf, serverFillsNpc, canNpcFill, npcFillCourseIds, setNpcProbe, customRoomOptions, practiceFillCount, practiceFillCourseIds, sameTrackCourseIds, g1RoomList, findG1Room, CUSTOM_ROOM_MAX } from './real-race.mjs';
+import { runOneReal, pickInstance, padField, horseKeyOf, serverFillsNpc, canNpcFill, npcFillCourseIds, setNpcProbe, customRoomOptions, practiceFillCount, practiceFillCourseIds, g1RoomList, findG1Room, CUSTOM_ROOM_MAX } from './real-race.mjs';
 import qrcode from 'qrcode-generator';
 import { requestQr, pollQr, loginByCookie, isLoggedIn, readAccount, logout } from './bili-login.mjs';
 import { DATA_DIR } from './paths.mjs';
@@ -33,7 +32,7 @@ import { DATA_DIR } from './paths.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.UMA_WEB_PORT || 8799);
 const HOST = process.env.UMA_WEB_HOST || '0.0.0.0';
-// 设为 1 时未登录先跳转登录页
+// 打包版（发给别人）会设 UMA_REQUIRE_LOGIN=1：没登录就先去扫码，否则页面拿不到马的数据白跑
 const REQUIRE_LOGIN = process.env.UMA_REQUIRE_LOGIN === '1';
 const CACHE_FILE = path.join(ROOT, 'out', 'partner-cache.json');
 const CACHE_TTL = 6 * 3600 * 1000; // 6 小时：搭档码会过期，但也别每次都去敲服务器
@@ -141,7 +140,7 @@ pruneCache();
 setInterval(pruneCache, 30 * 60 * 1000).unref?.();
 
 /* ---------- 访问统计 ----------
- * 只统计外部访问：本机和回环来源不计入。
+ * 只认真外网来的人：本机、QQ 工具、cloudflared 回源（源地址都是 127.0.0.1）都不计。
  * 外部请求带 CF-Connecting-IP / X-Forwarded-For，从中取 IP 做 sha1 前 12 位，不落原始 IP。
  */
 const STATS_FILE = path.join(ROOT, 'data', 'stats.json');
@@ -174,9 +173,10 @@ function clientIp(req) {
 const isLocalIp = (ip) =>
   !ip || ip === '127.0.0.1' || ip === '::1' || ip.startsWith('::ffff:127.') || ip === 'localhost';
 
-/* 是否从外部代理/公网转发进来的访客。
- * cloudflared 等反向代理回源也是 127.0.0.1，但请求头带 CF-Connecting-IP / X-Forwarded-For，
- * clientIp() 会优先取真实来源 IP。内部管理接口（统计/在线/记录）仅限本机访问，外部请求返回 404。
+/* 是否从公网隧道进来的访客。
+ * 光看 remoteAddress 不行：cloudflared 回源也是 127.0.0.1。区别在于隧道请求带
+ * CF-Connecting-IP / X-Forwarded-For，clientIp() 会优先取它，所以拿到的就是真实外部 IP。
+ * 内部管理接口（统计/在线/二维码）一律只给本机，外网来的一律 404。
  */
 const fromOutside = (req) => !isLocalIp(clientIp(req));
 
@@ -407,10 +407,10 @@ function shape(pi, code) {
   };
 }
 
-/* ---------- 仿真（后端版） ---------- */
+/* ---------- 仿真（后端版，QQ 工具用） ---------- */
 
 function runSim(cfg) {
-  const races = Math.max(1, Math.min(500, Number(cfg.races) || 100));
+  const races = Math.max(1, Math.min(1000, Number(cfg.races) || 100));
   const umas = cfg.umas || [];
   if (!umas.length) throw new Error('没有参赛马');
 
@@ -474,7 +474,7 @@ function runSim(cfg) {
 }
 
 /* ---------- 赛道模糊匹配 ---------- */
-/* 把「东京 2400 草地」「中山 2500」「泥地 1200」这类口语描述转成赛道条件。
+/* 用户在 QQ 里会说「东京 2400 草地」「中山 2500」「泥地 1200」—— 得能听懂。
    规则：5 位数字当赛道 id；3~4 位数字当距离；场地名做子串匹配；草/泥定场地。
    多解时按 内道 > 外道、右 > 左 取第一条，并把候选数带回去让人知道。 */
 
@@ -725,7 +725,7 @@ function pickEnum(v, table, dflt) {
   return dflt;
 }
 
-/** 一条龙：一批搭档码直接在指定赛道上跑 N 场 */
+/** 一条龙：一批搭档码直接在指定赛道上跑 N 场（QQ 工具走这个） */
 async function raceByCodes(b) {
   const codes = (Array.isArray(b.codes) ? b.codes : [b.codes])
     .map((x) => String(x ?? '').replace(/\D/g, ''))
@@ -815,7 +815,7 @@ const REAL_MIN = 9; // practice_race_entry_chara_num_min
 const REAL_MAX_PEOPLE = 18;
 
 /** 补位池：自己号里的马 + 已经登记过的练习搭档（use_type=2 可以直接进房）。
- * 练习搭档列表里同一个人可能把同一匹马重复登记过几次（我们的库里有 3 条是同一匹），
+ *  ⚠️ 练习搭档列表里同一个人可能把同一匹马重复登记过几次（我们的库里有 3 条是同一匹），
  *  这些 ID 看着不同、其实是同一匹马，同时上场 race_start 会返 102。
  *  所以按「谁养的 / 他的第几匹」去重，同马娘最多 5 匹（第 6 匹 205）。 */
 let _poolAt = 0;
@@ -919,10 +919,13 @@ function pickNum(v, table, dflt) {
   return hit ? table[hit] : dflt;
 }
 
-const REAL_MAX_RACES = 300; // 真跑每场约 1.2 秒：300 场 ≈ 6 分钟
+const REAL_MAX_RACES = 1000; // 真跑每场约 1.2 秒：1000 场 ≈ 20 分钟（串行队列，会占住账号）
 const REPLAY_MAX_RACES = 10; // 一次最多留几场回放（一场 ≈ 60KB，10 场也才 600KB）
 
-async function realRaceByCodes(b, onProgress) {
+/* ctrl（可选）：{ stop, paused, pausedAt, stopMode, stopped }
+   暂停 / 结束都只在「两场之间」生效——正在跑的那一场不打断，
+   否则服务端会把这场按失败回收，等于白跑一次还多占一次接口。 */
+async function realRaceByCodes(b, onProgress, ctrl) {
   const codes = (Array.isArray(b.codes) ? b.codes : [b.codes])
     .map((x) => String(x ?? '').replace(/\D/g, ''))
     .filter(Boolean);
@@ -963,23 +966,13 @@ async function realRaceByCodes(b, onProgress) {
 
   // 人数不够时让服务器把空位补成 NPC（只有当房型是「会补位」的那一族才生效）
   const npcFill = !!b.npcFill;
-  /* 房间二选一：
-     g1     = G1（默认）：赛场固定，这条距离/地面没有G1 房时自动用自定义房
-     custom = 自定义：只保证同距离同地面，赛场由服务器决定 */
+  // 房型是偏好，补位仍要求房间实际赛道与所选赛道完全一致。
   const roomPrefer = ['g1', 'custom'].includes(String(b.roomPrefer)) ? String(b.roomPrefer) : 'g1';
   // 下拉里点名了一间G1 房（instanceId）→ 就用它，不再让服务端自己挑
   const forced = Number(b.instanceId) || 0;
   if (npcFill && !forced && !canNpcFill(courseId, people, { roomPrefer })) {
-    // 两层：练习房（deck 1001~1007/1103）+ 8 号段房（G1 / 自定义，16 人内）。
-    // 两层都挑不到才报错，实测只剩 2500m 泥地（新潟/中山）这一种。
-    const okNum = npcFillCourseIds(people, { roomPrefer }).length;
-    const hint = people > 16
-      ? `18 人场只有 ${okNum} 条赛道能跑。`
-      : `能跑的赛道一共 ${okNum} 条，这条不在其中。`;
     throw new Error(
-      `「${found.matched}」${people} 人场开不了房。` +
-        hint +
-        '换个赛道重跑，或者取消勾选「人不够时由服务器补 NPC」，改由账号里的马凑满。',
+      `「${found.matched}」没有 ${people} 人的服务器 NPC 补位房。请减少人数，或取消服务器补 NPC。`,
     );
   }
   let inst;
@@ -998,15 +991,25 @@ async function realRaceByCodes(b, onProgress) {
       customName: room.name,
       roomKind: 'g1',
       customTrack: room.track,
+      customCourseId: room.courseId,
       customTrackHit: true,   // 房间的赛场就是 room.courseId 这条赛道
     };
   } else {
     inst = pickInstance(courseId, people, { npcFill, roomPrefer });
   }
   if (!inst) throw new Error(`「${found.matched}」没有能坐下 ${people} 匹的练习房`);
+  if (npcFill && inst.custom && inst.customCourseId !== courseId) {
+    throw new Error(`「${found.matched}」没有确认赛道一致的服务器 NPC 补位房。`);
+  }
   const willNpcFill = npcFill && serverFillsNpc(inst);
-  // 用兜底房时，赛道不是用户点的那一条 —— 结果里必须如实标出来
+  // 兜底房也可能正好是所选赛道。战绩和回放都跟实际开房赛道走。
   const customRoom = !!inst.custom;
+  const actualCourse = customRoom
+    ? listCourses().find((candidate) => candidate.id === inst.customCourseId)
+    : course;
+  const actualCourseLabel = actualCourse
+    ? `${cnOfTrack(actualCourse.track)} ${actualCourse.distance}m ${actualCourse.surface === 2 ? '泥地' : '草地'}`
+    : `${course.distance}m ${course.surface === 2 ? '泥地' : '草地'}（实际赛场待确认）`;
 
   const races = Math.max(1, Math.min(REAL_MAX_RACES, Number(b.races) || 10));
   /* 回放场数：0 = 不录；1~10 = 留前几场的逐帧数据。
@@ -1088,14 +1091,39 @@ async function realRaceByCodes(b, onProgress) {
      多留几场是为了能回看不同场次，不是在游戏里占存档位。 */
   const replayOn = b.replay !== false && saveRaces > 0;
   const replayRefs = [];       // 落盘后的引用（[{ id, race, horses, distance }]），结果里只带这个
+
+  /* 暂停太久就自动收尾：队列是全局串行的，一个人暂停后走掉会把所有人的真跑堵死 */
+  const PAUSE_MAX_MS = 10 * 60 * 1000;
+
   for (let i = 0; i < races; i++) {
+    /* 暂停：原地等，不碰游戏接口；同时按秒刷一次进度，
+       避免「暂停中」被 5 分钟无进展的看门狗误判成卡死。 */
+    if (ctrl) {
+      while (ctrl.paused && !ctrl.stop) {
+        try { onProgress?.(okCount, races); } catch { /* 进度回调坏了不能影响恢复 */ }
+        if (Date.now() - (ctrl.pausedAt || Date.now()) > PAUSE_MAX_MS) {
+          log(`真跑暂停超过 ${PAUSE_MAX_MS / 60000} 分钟，自动按「结束」收尾`);
+          ctrl.stop = true;
+          ctrl.stopMode = 'end';
+          break;
+        }
+        await sleep(1000);
+      }
+      if (ctrl.stop) {
+        ctrl.stopped = true;
+        ctrl.stoppedAt = okCount;
+        break;
+      }
+    }
     // 只给前 saveRaces 场带逐帧数据，后面的不构造（省内存也省盘）
     const wantReplay = replayOn && okCount < saveRaces;
     const r = await runOneReal(c, entries, {
       instance: inst,
       entryNum: people,
       replay: wantReplay,
-      courseId,
+      courseId: actualCourse?.id ?? 0,
+      courseDistance: course.distance,
+      courseSurface: course.surface,
       ...cond,
     });
     if (!r.ok) {
@@ -1113,7 +1141,7 @@ async function realRaceByCodes(b, onProgress) {
     if (r.replay) {
       const ref = saveReplayFile(r.replay, {
         race: i + 1,
-        courseLabel: found.matched,
+        courseLabel: actualCourseLabel,
         raced: races,
       });
       if (ref) replayRefs.push(ref);
@@ -1215,6 +1243,7 @@ async function realRaceByCodes(b, onProgress) {
   }
 
   if (!okCount) {
+    if (ctrl?.stopped) throw new Error('已经结束了，但一场都还没跑完，没有成绩可以看');
     const why = failed.slice(0, 3).map((f) => f.error).join('；');
     throw new Error(`一场都没跑起来（${why || '游戏接口拒绝了'}）`);
   }
@@ -1286,7 +1315,7 @@ async function realRaceByCodes(b, onProgress) {
 
   /* NPC 补位统计：跑法分布 + 评分区间。
      口径 = 五项属性（速度/耐力/力量/毅力/智力）合计；服务端只给属性，没有官方评价点字段。
-      NPC 每场重抽，所以看「平均每场」和「各场明细」，不要把它们当成固定阵容。 */
+     ⚠️ NPC 每场重抽，所以看「平均每场」和「各场明细」，不要把它们当成固定阵容。 */
   let npcSummary = null;
   if (npcPerRace.length) {
     const keys = ['逃', '先', '差', '追'];
@@ -1309,31 +1338,25 @@ async function realRaceByCodes(b, onProgress) {
   return {
     ok: true,
     real: true,
-    course: { id: courseId, ...course, label: found.matched },
+    course: actualCourse
+      ? { ...actualCourse, label: actualCourseLabel }
+      : { id: 0, distance: course.distance, surface: course.surface, label: actualCourseLabel },
+    requestedCourseId: courseId,
     condition: cond,
     instance: inst.instance,
     people,
     entryNum: entries.length,
     instanceEntry: inst.entry,
-    /* 这一场用的是哪种房（界面上分开展示）：
-       practice = 练习房（deck 1001~1007/1103）：赛场就是用户选的那条
-       g1       = G1 房（8 号段，皐月賞/有馬記念…）：赛场固定且已知
-       custom   = 自定义房（8 号段 トレーナーズC）：同距离同地面，赛场由服务器决定 */
+    // 三种房型都绑定到所选赛道。
     roomKind: customRoom ? inst.roomKind || 'custom' : 'practice',
     roomName: customRoom ? inst.customName || '' : '练习房',
     roomPrefer,
     instanceSource: customRoom ? (inst.roomKind === 'g1' ? 'g1' : 'custom') : 'practice',
     instanceTrack: customRoom ? cnOfTrack(inst.customTrack) || '' : cnOfTrack(course.track),
     instanceTrackHit: customRoom ? !!inst.customTrackHit : true,
-    instanceNote: customRoom
-      ? inst.customTrackHit
-        ? `${inst.roomKind === 'g1' ? `G1「${inst.customName}」` : '自定义房'}：赛场同为${cnOfTrack(inst.customTrack)}`
-        : inst.customTrack
-          ? `${inst.roomKind === 'g1' ? `G1「${inst.customName}」` : '自定义房'}：实际赛场为${cnOfTrack(inst.customTrack)}，不是所选赛道`
-          : '自定义房：赛场由服务器决定'
-      : '',
+    instanceNote: customRoom ? `${inst.customName || '自定义房'}：${actualCourseLabel}` : '',
     partners: partnersIn,
-    // npcFilled 用实测值：房型写着"会补"但服务端没补时，这里显示 0
+    // npcFilled 用实测值：房型写着"会补"但服务端没补时，这里要老实显示 0
     npcFilled: npcFilledActual != null ? npcFilledActual : willNpcFill ? Math.max(0, people - entries.length) : 0,
     npcFillMiss: npcFill && willNpcFill && npcFilledActual === 0,   // 勾了、房型号称会补，实际没补
     npcFill,
@@ -1341,6 +1364,10 @@ async function realRaceByCodes(b, onProgress) {
     npcPerRace,               // 各场明细（NPC 每场重抽，逐场看）
     raced: okCount,
     requested: races,
+    /* 中途「结束」/「暂停超时」收尾：raced < requested，前端要如实标出来，
+       别让人以为这是完整 100 场的分布 */
+    stopped: !!ctrl?.stopped,
+    stopMode: ctrl?.stopMode || null,
     filledBySelf: filled,
     skipped: skipped.length,
     failed,
@@ -1359,7 +1386,7 @@ async function realRaceByCodes(b, onProgress) {
         filler: !e.isPartner, stats: e.stats,
       })),
     } : undefined,
-    model: '游戏服务端 race_start 真跑：名次/时间/着差/堵车全部来自服务端 race_scenario',
+    model: '名次/时间/着差/堵车全部来自 race_scenario',
   };
 }
 
@@ -1604,7 +1631,7 @@ setInterval(() => {
      protocol.mjs 里已给 fetch 加了超时，这里再兜一层：真跑无进展就释放队列。 */
   if (runningJob) {
     const job = jobs.get(runningJob);
-    if (job && job.state === 'running' && now - job.at > JOB_STALL_MS) {
+    if (job && job.state === 'running' && !job.paused && now - job.at > JOB_STALL_MS) {
       job.state = 'error';
       job.error = '跑太久了（5 分钟没有任何进展），已中止，重新点一次';
       job.aborted = true;
@@ -1633,9 +1660,9 @@ function pump() {
     next.job.done = done;
     next.job.total = total;
     next.job.at = Date.now();
-  })
+  }, next.job.ctrl)
     .then((r) => {
-      if (next.job.aborted) return;   // 已被看门狗判死，不回写 done
+      if (next.job.aborted) return;   // 已被看门狗判死，别把状态改回 done
       next.job.result = r;
       next.job.state = 'done';
       // 存一份：刷新页面还能找回，也能把 #r=xxx 的链接发给别人
@@ -1643,12 +1670,16 @@ function pump() {
         const runId = saveRun(r);
         if (runId) next.job.result = { ...r, runId };
       } catch { /* 存盘失败不影响这次结果 */ }
+      log(`真跑完成 ${next.job.done}/${next.job.total} 场${r?.npcFill ? '（NPC 补位）' : ''}`);
       next.resolve(next.job.result);
     })
     .catch((e) => {
       if (next.job.aborted) return;
       next.job.error = String(e?.message || e).slice(0, 300);
       next.job.state = 'error';
+      // ⚠️ 这里原来只把错误塞进 job 状态给前端看，不落日志 —— 结果 19:17 那次
+      //    真跑失败后，日志里只有 process CPU 空转，事后完全查不出为什么没出成绩。
+      log(`真跑失败（已跑 ${next.job.done}/${next.job.total} 场）：${next.job.error}`);
       next.reject(e);
     })
     .finally(() => {
@@ -1669,6 +1700,9 @@ function enqueue(b) {
     total: Math.max(1, Math.min(REAL_MAX_RACES, Number(b.races) || 10)),
     state: 'queued',
     at: Date.now(),
+    paused: false,
+    // 暂停 / 结束的控制信号（存在 job 上，重启就没了，符合「重启即清」的预期）
+    ctrl: { stop: false, paused: false, pausedAt: 0, stopMode: null, stopped: false },
   };
   const ahead = queue.length + (runningJob ? 1 : 0);
   let resolve, reject;
@@ -1687,13 +1721,50 @@ function startJob(b) {
   return enqueue(b);
 }
 
+/* ---------- 搭档码缓存 ----------
+   目的：填过码的人离开页面／关掉浏览器，下次回来不用重新输。
+   键 = IP + 浏览器 id（localStorage 里的随机串）：同一设备同一浏览器精确命中，
+   同一 IP 换浏览器或同一浏览器换网络都有兜底，30 天过期。 */
+const CODES_FILE = path.join(DATA_DIR, 'codes-cache.json');
+const CODES_TTL = 30 * 24 * 3600 * 1000;
+const CODES_MAX = 800;
+let codesCache = null;
+let codesDirty = false;
+
+function loadCodes() {
+  if (codesCache) return codesCache;
+  try {
+    const j = JSON.parse(fs.readFileSync(CODES_FILE, 'utf8'));
+    codesCache = j && typeof j === 'object' ? j : {};
+  } catch {
+    codesCache = {};
+  }
+  return codesCache;
+}
+
+function flushCodes() {
+  if (!codesDirty || !codesCache) return;
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(CODES_FILE, JSON.stringify(codesCache), 'utf8');
+    codesDirty = false;
+  } catch (e) {
+    log('搭档码缓存写盘失败', e.message);
+  }
+}
+setInterval(flushCodes, 20_000).unref?.();
+
+const ipKeyOf = (req) => crypto.createHash('sha1').update(clientIp(req)).digest('hex').slice(0, 16);
+const codesKeyOf = (req, bid) =>
+  crypto.createHash('sha1').update(`${clientIp(req)}|${String(bid || '')}`).digest('hex').slice(0, 16);
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const external = touch(req, url.pathname); // 访问来源判定（本机不计）
+  const external = touch(req, url.pathname); // 访问来源判定（本机/QQ 工具不计）
   accessLog(req, url.pathname);              // 谁在什么时候要了什么（排障）
 
   try {
-    /* ---------- 登录 ---------- */
+    /* ---------- 登录（打包版必走；生产站靠 REQUIRE_LOGIN 开关） ---------- */
     if (req.method === 'GET' && (url.pathname === '/login' || url.pathname === '/login.html')) {
       const page = loginPage();
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -1780,15 +1851,14 @@ const server = http.createServer(async (req, res) => {
       const prefer = url.searchParams.get('prefer');
       const roomPrefer = ['g1', 'custom'].includes(String(prefer)) ? String(prefer) : 'g1';
       const ids = npcFillCourseIds(people, { roomPrefer });
-      // 细分成两类，前端好标：练习房就能跑（赛场准）/ 只能用 8 号段的房（赛场可能不同）
+      // 练习房和同赛道的 G1、自定义房分开统计。
       const practice = practiceFillCourseIds(people);
       const practiceSet = new Set(practice);
-      const same = sameTrackCourseIds(people, { roomPrefer });   // 赛场就是所选赛道的（练习房 or 赛场对上的G1 房）
       return json(res, 200, {
         ok: true, people, roomPrefer,
         courses: ids,
         practice,
-        same,
+        same: ids,
         fallback: ids.filter((id) => !practiceSet.has(id)),
       });
     }
@@ -1798,7 +1868,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, rooms: g1RoomList() });
     }
 
-    /* 这条赛道的兜底房清单：界面用它显示「有哪几间G1/自定义、赛场对不对得上」 */
+    /* 所选赛道的 G1 和自定义补位房清单。 */
     if (req.method === 'GET' && url.pathname === '/api/room-options') {
       const courseId = Number(url.searchParams.get('courseId'));
       const people = Math.max(9, Math.min(18, Number(url.searchParams.get('people')) || 9));
@@ -1871,7 +1941,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, ...r });
     }
 
-    /* 一条龙：给一批搭档码 + 赛道条件，直接出结果 */
+    /* 一条龙：给一批搭档码 + 赛道条件，直接出结果（QQ 工具用这个） */
     if (req.method === 'POST' && url.pathname === '/api/race') {
       const b = await body(req);
       const r = await raceByCodes(b);
@@ -1879,7 +1949,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     /* 真跑：让游戏服务端自己算（真实名次/时间/堵车）
-       这条是同步接口，也必须排队，避免和网页端抢同一个账号 */
+       这条是同步的（QQ 工具在用），也必须排队，不然和网页那边抢账号 */
     if (req.method === 'POST' && url.pathname === '/api/real-race') {
       const b = await body(req);
       if (external) countRun((b.codes || []).length, req);
@@ -1915,7 +1985,107 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    /* 最近跑过的结果留存（仅本机接口可读） */
+    /* 真跑控制：暂停 / 继续 / 结束（结束＝不跑剩下的，直接出目前这些场次的成绩） */
+    if (req.method === 'POST' && url.pathname === '/api/real-race/control') {
+      const b = await body(req).catch(() => ({}));
+      const jid = String(b.jobId || '');
+      const action = String(b.action || '');
+      const job = jobs.get(jid);
+      if (!job) return json(res, 200, { ok: false, error: '任务没了（服务重启过）' });
+      if (!['pause', 'resume', 'end'].includes(action)) {
+        return json(res, 200, { ok: false, error: '不认识的动作' });
+      }
+      // 还在排队：直接从队列摘掉，别占着位置
+      if (job.state === 'queued') {
+        if (action === 'pause') {
+          return json(res, 200, { ok: true, state: job.state, note: '还没轮到跑，暂时不用暂停' });
+        }
+        const i = queue.findIndex((x) => x.id === jid);
+        if (i >= 0) queue.splice(i, 1);
+        job.state = 'cancelled';
+        job.error = '已取消';
+        job.at = Date.now();
+        log(`排队中的任务已取消（job ${jid}）`);
+        return json(res, 200, { ok: true, state: job.state });
+      }
+      if (job.state !== 'running') {
+        return json(res, 200, { ok: false, error: '这个任务已经结束了' });
+      }
+      if (action === 'pause') {
+        job.ctrl.paused = true;
+        job.ctrl.pausedAt = Date.now();
+        job.paused = true;
+        log(`真跑暂停（已跑 ${job.done}/${job.total} 场）`);
+      } else if (action === 'resume') {
+        job.ctrl.paused = false;
+        job.ctrl.pausedAt = 0;
+        job.paused = false;
+        job.at = Date.now();     // 恢复时重置计时，别被看门狗当成卡住
+        log(`真跑继续（已跑 ${job.done}/${job.total} 场）`);
+      } else {
+        // 结束：暂停也要一起解掉，否则循环还卡在等恢复
+        job.ctrl.stop = true;
+        job.ctrl.stopMode = 'end';
+        job.ctrl.paused = false;
+        job.paused = false;
+        log(`真跑结束（已跑 ${job.done}/${job.total} 场，按当前成绩收尾）`);
+      }
+      return json(res, 200, { ok: true, state: job.state, paused: !!job.paused });
+    }
+
+    /* 搭档码缓存：同一 IP + 同一浏览器，离开再回来不用重填 */
+    if (req.method === 'POST' && url.pathname === '/api/codes/save') {
+      const b = await body(req).catch(() => ({}));
+      const bid = String(b.bid || '').slice(0, 40);
+      const list = (Array.isArray(b.codes) ? b.codes : [])
+        .map((x) => String(x ?? '').replace(/\D/g, ''))
+        .filter((x) => x.length >= 7)
+        .slice(0, 18);
+      if (!list.length) {
+        // 空数组 = 「清空」：把这条记录删掉，否则下次回来又被恢复
+        const cache0 = loadCodes();
+        const k0 = codesKeyOf(req, bid);
+        if (cache0[k0]) {
+          delete cache0[k0];
+          codesDirty = true;
+        }
+        return json(res, 200, { ok: true, saved: 0 });
+      }
+      const cache = loadCodes();
+      cache[codesKeyOf(req, bid)] = { codes: list, at: Date.now(), ip: ipKeyOf(req), bid };
+      // 顺手清过期 + 超量（留最近的）
+      const now = Date.now();
+      const rows = Object.entries(cache).filter(([, v]) => v && now - (v.at || 0) < CODES_TTL);
+      rows.sort((x, y) => (y[1].at || 0) - (x[1].at || 0));
+      codesCache = Object.fromEntries(rows.slice(0, CODES_MAX));
+      codesDirty = true;
+      return json(res, 200, { ok: true, saved: list.length });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/codes') {
+      const bid = String(url.searchParams.get('bid') || '').slice(0, 40);
+      const cache = loadCodes();
+      const now = Date.now();
+      const fresh = (v) => v && Array.isArray(v.codes) && v.codes.length > 0 && now - (v.at || 0) < CODES_TTL;
+      let hit = cache[codesKeyOf(req, bid)];
+      // 同一浏览器换了网络（家里 wifi / 手机流量）也认得出来
+      if (!fresh(hit) && bid) {
+        hit = Object.values(cache)
+          .filter((v) => fresh(v) && v.bid === bid)
+          .sort((x, y) => (y.at || 0) - (x.at || 0))[0];
+      }
+      // 同一台机器换了浏览器：退回这个 IP 最近用过的那组
+      if (!fresh(hit)) {
+        hit = Object.values(cache)
+          .filter((v) => fresh(v) && v.ip === ipKeyOf(req))
+          .sort((x, y) => (y.at || 0) - (x.at || 0))[0];
+      }
+      if (!fresh(hit)) return json(res, 200, { ok: true, codes: [], at: 0 });
+      return json(res, 200, { ok: true, codes: hit.codes, at: hit.at });
+    }
+
+    /* 最近跑过的结果（留存）—— 暂停对外：详情里有别人填的码和号主，
+     * 页面也已不再展示。等做了按人隔离再放出来。本机排障仍可读。 */
     if (req.method === 'GET' && url.pathname === '/api/runs') {
       if (fromOutside(req)) return json(res, 404, { ok: false, error: 'not found' });
       const n = Number(url.searchParams.get('limit') || 8);
@@ -1936,7 +2106,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, online: presenceList().length, ...statsSummary() });
     }
 
-    /* 健康探活：仅返回 200 状态 */
+    /* 隧道探活：只要 200，不返回任何数据。给 tunnel-watch.ps1 用（它从公网地址访问） */
     if (req.method === 'GET' && url.pathname === '/api/ping') {
       return json(res, 200, { ok: true });
     }
@@ -1976,12 +2146,14 @@ const server = http.createServer(async (req, res) => {
       const job = jobs.get(jid);
       if (!job) return json(res, 200, { ok: false, error: '任务没了（服务重启过）' });
       const queued = job.state === 'queued';
+      const paused = !!job.paused;
       return json(res, 200, {
         ok: true,
-        // running 表示任务尚未结束（包含排队中）
+        // running 仍表示「还没结束」：排队、暂停都算 —— 老前端靠它判断收尾
         running: job.state === 'queued' || job.state === 'running',
         state: job.state,
         queued,
+        paused,
         ahead: queued ? queuePos(jid) + (runningJob ? 1 : 0) : 0,
         done: job.done,
         total: job.total,
@@ -2080,7 +2252,7 @@ const server = http.createServer(async (req, res) => {
 server.requestTimeout = 600_000;
 server.headersTimeout = 65_000;
 
-// 端口被占用时顺延尝试下一个可用端口
+// 端口被占用就自动往后找（打包版可能和别的程序抢 8799）
 let listenPort = PORT;
 function startListen() {
   server.listen(listenPort, HOST, () => {
@@ -2091,14 +2263,14 @@ function startListen() {
       fs.writeFileSync(path.join(DATA_DIR, 'current-url.txt'), `http://127.0.0.1:${listenPort}`, 'utf8');
     } catch { /* 写不了不影响服务 */ }
     if (REQUIRE_LOGIN && !isLoggedIn()) log(`还没登录，浏览器会自动跳到 http://127.0.0.1:${listenPort}/login`);
-    // 端口确定后按需自动打开浏览器
+    // 打包版：端口确定后自己开浏览器（bat 里拿不到递增后的端口）
     if (process.env.UMA_OPEN_BROWSER === '1') {
       import('node:child_process')
         .then(({ exec }) => exec(`start "" "http://127.0.0.1:${listenPort}"`, { shell: 'cmd.exe' }))
         .catch(() => {});
     }
     log(`  · 网页：直接在浏览器打开`);
-    log(`  · 仿真接口：POST http://${HOST}:${listenPort}/api/sim`);
+    log(`  · QQ 工具：POST http://${HOST}:${listenPort}/api/sim`);
   });
 }
 server.on('error', (e) => {

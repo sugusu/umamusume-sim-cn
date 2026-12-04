@@ -69,16 +69,122 @@
     npcFill: true,         // 人不够时让服务器把空位补成 NPC
     /* 房间二选一：
        g1     = G1（皋月赏/有马纪念 这类，赛场确定；这条距离/地面没有 G1 房时自动改用自定义房）
-       custom = 自定义（只保证同距离同地面，赛场由服务器决定） */
+       custom = 优先用同赛道的自定义补位房 */
     roomPrefer: "g1",
     roomInstance: 0,       // >0 = 下拉里点名了一间G1 房（跑的就是那场）
     replayOn: true,        // 开跑时录回放（逐帧数据落在服务端，不占游戏存档位）
     saveRaces: 1,          // 留几场回放（1/3/5/10）
     codes: new Array(18).fill(""),
     resolving: false,
+    jobId: null,           // 正在跑的服务端任务（暂停 / 结束要对它发指令）
+    paused: false,         // 当前任务是否处于暂停
+    requested: 0,          // 这次点的是几场（提前结束时用来对照跑了多少）
   };
   const PEOPLE_MIN = 9;    // 练习房下限
   const PEOPLE_MAX = 18;   // 练习房上限
+
+  /* ---------- 搭档码缓存（离开再回来不用重填） ----------
+     两份：localStorage 存码 + 已读出来的阵容（同浏览器立刻恢复）；
+     服务端按 IP + 浏览器 id 存一份（换浏览器 / 换网络也能找回来，30 天过期）。
+     两边取时间新的那份，免得旧数据把刚填的盖掉。 */
+  const LS_CODES = "uma.codes.v1";
+  const LS_UMAS = "uma.umas.v1";
+  const LS_BID = "uma.bid.v1";
+  let codesSaveTimer = 0;
+
+  function getBid() {
+    try {
+      let b = localStorage.getItem(LS_BID) || "";
+      if (!b) {
+        b = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+        localStorage.setItem(LS_BID, b);
+      }
+      return b;
+    } catch {
+      return "";
+    }
+  }
+
+  function readLS(key) {
+    try { return JSON.parse(localStorage.getItem(key) || "null"); } catch { return null; }
+  }
+  function writeLS(key, val) {
+    try { localStorage.setItem(key, JSON.stringify(val)); } catch { /* 隐私模式写不进去就算了 */ }
+  }
+
+  /** 码变了存一份：本地立刻写，服务端 800ms 防抖（别每敲一位打一次请求） */
+  function saveCodes() {
+    const list = S.codes.map((v) => String(v || "").replace(/\D/g, "")).filter((v) => v.length >= 7);
+    if (!list.length) return;
+    writeLS(LS_CODES, { codes: list, at: Date.now() });
+    clearTimeout(codesSaveTimer);
+    codesSaveTimer = setTimeout(() => {
+      fetch("/api/codes/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ codes: S.codes, bid: getBid() }),
+        keepalive: true,
+      }).catch(() => {});
+    }, 800);
+  }
+
+  function saveUmas() {
+    if (!S.umas.length) return;
+    writeLS(LS_UMAS, { umas: S.umas, at: Date.now() });
+  }
+
+  function applyCodes(list) {
+    const codes = (Array.isArray(list) ? list : [])
+      .map((x) => String(x || "").replace(/\D/g, ""))
+      .filter(Boolean)
+      .slice(0, 18);
+    if (!codes.length) return false;
+    S.people = Math.max(PEOPLE_MIN, Math.min(PEOPLE_MAX, codes.length));
+    S.codes = codes.concat(new Array(Math.max(0, 18 - codes.length)).fill(""));
+    renderNumPick();
+    renderIdGrid();
+    return true;
+  }
+
+  /** 阵容一起带回来：只恢复了码、马没读出来，回来还是要再点一次「读取」 */
+  function restoreUmas(umas) {
+    const list = (Array.isArray(umas) ? umas : []).filter((u) => u && u.name && u.stats);
+    if (!list.length) return;
+    S.umas = list;
+    renderUmas();
+    idMsg(`上次的 ${list.length} 匹已经带回来了，直接点「跑起来」就行`, "ok");
+  }
+
+  async function restoreCodes() {
+    const local = readLS(LS_CODES);
+    let best = local && Array.isArray(local.codes) && local.codes.length ? local : null;
+    try {
+      const r = await fetch(`/api/codes?bid=${encodeURIComponent(getBid())}`);
+      const j = await r.json();
+      if (j && j.ok && Array.isArray(j.codes) && j.codes.length) {
+        const remote = { codes: j.codes, at: Number(j.at) || 0 };
+        if (!best || remote.at > (Number(best.at) || 0)) best = remote;
+      }
+    } catch { /* 服务没起就只用本地的 */ }
+    if (!best || !applyCodes(best.codes)) return false;
+    const u = readLS(LS_UMAS);
+    if (u && Array.isArray(u.umas) && u.umas.length) restoreUmas(u.umas);
+    return true;
+  }
+
+  function clearCodeCache() {
+    try {
+      localStorage.removeItem(LS_CODES);
+      localStorage.removeItem(LS_UMAS);
+    } catch { /* ignore */ }
+    // 服务端也清掉，否则下次回来又被恢复
+    fetch("/api/codes/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ codes: [], bid: getBid() }),
+      keepalive: true,
+    }).catch(() => {});
+  }
 
   function newUma(name, style, stats, apt, skills) {
     return {
@@ -134,10 +240,9 @@
     }
   }
 
-  let npcOk = null;      // Set<courseId>：这个人数真的开得出房
-  let npcSame = null;    // Set<courseId>：房就开在这条赛道上（练习房，或赛场正好对上的G1）
-  let npcFallback = null; // Set<courseId>：得换到别的赛场去开（距离和地面一致）
+  let npcOk = null;
   let npcOkKey = "";
+  const npcAvailability = () => npcOkKey === `${S.people}/${S.roomPrefer}` ? npcOk : null;
 
   async function refreshNpcOk() {
     // 房型档次也影响哪些赛道能用，所以 key 里带上它
@@ -146,13 +251,11 @@
     try {
       const r = await fetch(`/api/npcfill-courses?people=${S.people}&prefer=${S.roomPrefer}`);
       const j = await r.json();
-      if (!j.ok) return;
+      if (!j.ok || key !== `${S.people}/${S.roomPrefer}`) return;
       npcOk = new Set(j.courses);
-      npcSame = new Set(j.same || []);
-      npcFallback = new Set(j.fallback || []);
       npcOkKey = key;
       renderNumTip();
-      renderCoursePickers();   // 赛道列表要跟着标「换场 / 无房」
+      renderCoursePickers();
     } catch {
       /* 服务没起就不下结论 */
     }
@@ -178,9 +281,10 @@
     $("idHint").style.display = filled ? "none" : "";
 
     // 勾了服务器补 NPC，这条赛道却没这种房型 → 当场红字说清，别等跑完才发现是自己的马在补
-    const noRoom = !!S.npcFill && !S.roomInstance && npcOk && !npcOk.has(S.courseId);
+    const available = npcAvailability();
+    const noRoom = !!S.npcFill && !S.roomInstance && available && !available.has(S.courseId);
     if (noRoom) {
-      $("numTip").textContent = `${S.people} 匹 · 这条赛道开不了房，换个赛道`;
+      $("numTip").textContent = `${S.people} 匹 · 本赛道无补位房，请减少人数或取消 NPC 补位`;
       $("numTip").style.color = "#e8447f";
     } else {
       $("numTip").style.color = "";
@@ -208,6 +312,7 @@
         inp.closest(".idcell").className = "idcell";
         inp.closest(".idcell").querySelector(".st").textContent = "";
         renderNumTip();
+        saveCodes();   // 边填边存，别等人点「读取」才存
       };
       inp.onkeydown = (e) => {
         if (e.key !== "Enter") return;
@@ -305,7 +410,7 @@
       const offline = location.protocol === "file:";
       return idMsg(
         offline
-          ? "这个页面离线打不开接口。请在项目目录运行 node tools/uma-web.mjs，再从 http://127.0.0.1:8799 打开。"
+          ? "这个页面是离线打不开接口的。到 uma-sim 目录跑 node tools/uma-web.mjs，再从 http://127.0.0.1:8799 打开。"
           : `连不上本地服务（${e.message}）。确认 node tools/uma-web.mjs 还在跑。`,
         "err",
       );
@@ -342,6 +447,8 @@
     S.umas = good;
     S.results = null;
     renderUmas();
+    saveCodes();
+    saveUmas();   // 阵容也存一份：下次回来连马带属性一起带出来
     idMsg(fail ? `读到 ${good.length} 匹，${fail} 匹失败` : `${good.length} 匹已填入阵容`, "ok");
   }
 
@@ -446,15 +553,11 @@
     });
     if (S.roomInstance && !g1list.some((r) => r.instance === S.roomInstance)) S.roomInstance = 0;
 
+    const available = npcAvailability();
     const optCourse = list
       .map((c) => {
-        // 房间不用等提交才知道：
-        //   房就在这条赛道 → 不标（默认情况）
-        //   要换到同距离同地面的别的赛场 → 「换场」
-        //   这一档没有能开的房 → 「无房」
-        const noNpc = S.npcFill && npcOk && !npcOk.has(c.id);
-        const swap = S.npcFill && npcOk && npcOk.has(c.id) && npcSame && !npcSame.has(c.id);
-        const mark = noNpc ? "　· 无房" : swap ? "　· 换场" : "";
+        const noNpc = S.mode === "real" && S.npcFill && available && !available.has(c.id);
+        const mark = noNpc ? "　· 无补位房" : "";
         const on = !S.roomInstance && c.id === S.courseId;
         return `<option value="${c.id}" ${on ? "selected" : ""}>${c.label}　${bandOf(c.distance)}${mark}</option>`;
       })
@@ -497,22 +600,21 @@
   function renderCourseMeta() {
     const c = courseById(S.courseId);
     if (!c) return;
-    /* 这场开在哪：本场（绿，赛场就是这条）/ 换场（橙，赛场由服务器定）/ 无房（红） */
+    const available = npcAvailability();
     let fillTag = "";
     if (S.roomInstance) {
       fillTag = `<span class="pill ok" title="这场跑下拉里点名的G1 房">G1</span>`;
-    } else if (S.npcFill && npcOk) {
-      if (!npcOk.has(c.id)) fillTag = `<span class="pill bad" title="这条赛道这个人数没有能开的房">无房</span>`;
-      else if (npcSame && !npcSame.has(c.id))
-        fillTag = `<span class="pill warn" title="这条赛道没有合适的房，会在同距离同地面的另一条赛道上跑">换场</span>`;
-      else fillTag = `<span class="pill ok" title="房就开在这条赛道">本场</span>`;
+    } else if (S.mode === "real" && S.npcFill && available) {
+      fillTag = available.has(c.id)
+        ? `<span class="pill ok">可补 NPC</span>`
+        : `<span class="pill bad" title="请减少人数或取消 NPC 补位">无补位房</span>`;
     }
     $("courseMeta").innerHTML = [
       `<span class="pill">${c.distance}m</span>`,
       `<span class="pill">${bandOf(c.distance)}</span>`,
       `<span class="pill">${c.corners} 个弯道</span>`,
       `<span class="pill">上坡 ${c.upSlopes} / 下坡 ${c.downSlopes}</span>`,
-      `<span class="pill">${c.course === 2 ? "外道" : "内道"}</span>`,
+      `<span class="pill">${({ 2: "内道", 3: "外道", 4: "外→内" })[c.course] || "无内外"}</span>`,
       fillTag,
     ].join("");
   }
@@ -738,6 +840,55 @@
     return runReal();
   }
 
+  /* ---------- 暂停 / 结束 ---------- */
+  /** 暂停和结束只在真跑时出现；跑完（或取消）立刻收起，别留在那儿误导人 */
+  function showCtl(on, paused) {
+    const p = $("pauseBtn");
+    const s = $("stopBtn");
+    if (!p || !s) return;
+    p.hidden = !on;
+    s.hidden = !on;
+    // 跑起来之后场数不能再改，把那一排让位给「暂停 / 结束」，手机上不挤
+    const sp = $("samples");
+    if (sp) sp.style.display = on ? "none" : "";
+    p.disabled = false;
+    s.disabled = false;
+    s.textContent = "结束";
+    p.textContent = paused ? "继续" : "暂停";
+  }
+
+  function setPausedUI(p) {
+    if (S.paused === !!p) {
+      const btn = $("pauseBtn");
+      if (btn) btn.textContent = p ? "继续" : "暂停";
+      return;
+    }
+    S.paused = !!p;
+    const btn = $("pauseBtn");
+    if (btn) btn.textContent = p ? "继续" : "暂停";
+  }
+
+  /** 给服务端发暂停 / 继续 / 结束指令。返回 true 表示服务端认了 */
+  async function sendCtl(action) {
+    if (!S.jobId) return false;
+    try {
+      const r = await fetch("/api/real-race/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jobId: S.jobId, action }),
+      });
+      const j = await r.json();
+      if (!j.ok) {
+        idMsg(j.error || "指令没生效", "err");
+        return false;
+      }
+      return true;
+    } catch (e) {
+      idMsg("指令没发出去：" + ((e && e.message) || "网络"), "err");
+      return false;
+    }
+  }
+
   /** 练习赛：只认搭档 ID + 人数。人不齐由服务端那边自动补位。 */
   async function runReal() {
     const codes = S.codes
@@ -748,8 +899,9 @@
     if (codes.some((c) => c.length < 7)) return idMsg("搭档 ID 是 9 位数字", "err");
     // 勾了服务器补 NPC，但这条赛道这个人数根本没有会补位的练习房 → 先说清楚，
     // 别像以前那样静默拿账号里的马凑（用户会以为勾了没用）
-    if (S.npcFill && !S.roomInstance && npcOk && !npcOk.has(S.courseId)) {
-      return idMsg("这条赛道这个人数没有能开的房（只剩 2500m 泥地这种缺口）：换个赛道，或取消勾选「人不够时由服务器补 NPC」", "err");
+    const available = npcAvailability();
+    if (S.npcFill && !S.roomInstance && available && !available.has(S.courseId)) {
+      return idMsg("所选赛道在这个人数下无补位房，请减少人数或取消服务器补 NPC。", "err");
     }
 
     /* 用户改过的跑法：码 → 跑法。服务端会拿它覆盖存档里的原跑法。
@@ -757,16 +909,21 @@
     const styles = {};
     for (const u of S.umas) {
       const c = String(u.code || "").replace(/\D/g, "");
-      if (c && u.strategy) styles[c] = u.strategy;
+      if (!c) continue;
+      if (u.strategy) styles[c] = u.strategy;
     }
 
     S.busy = true;
+    S.paused = false;
+    S.jobId = null;
     $("go").disabled = true;
-    $("go").textContent = "服务端跑…";
+    $("go").textContent = "跑起来…";
     $("prog").style.display = "block";
     $("prog").firstElementChild.style.width = "2%";
     const rt0 = performance.now();
-    const want = Math.max(5, Math.min(300, Number(S.samples) || 10));
+    const want = Math.max(1, Math.min(1000, Number(S.samples) || 100));
+    S.requested = want;
+    saveCodes();   // 真开跑了，这组码一定值得记下来
     try {
       const res = await fetch("/api/real-race/start", {
         method: "POST",
@@ -789,10 +946,13 @@
         }),
       });
       const sj = await res.json();
-      if (!sj.ok || !sj.jobId) throw new Error(sj.error || "服务端没跑起来");
+      if (!sj.ok || !sj.jobId) throw new Error(sj.error || "没跑起来");
+      S.jobId = sj.jobId;
+      showCtl(true, false);   // 跑起来了才给「暂停 / 结束」
 
       // 真跑一场约 1.2 秒，100 场要两分钟，所以看进度而不是干等
       let j = null;
+      let cancelled = false;
       let lastMove = Date.now();
       let lastSig = "";
       for (;;) {
@@ -807,14 +967,26 @@
           lastSig = sig;
           lastMove = Date.now();
         }
-        // 排队不算卡住：前面可能压着一个 300 场的长任务
-        if (pj.queued) lastMove = Date.now();
+        // 排队、暂停都不算卡住：前面可能压着一个 300 场的长任务
+        if (pj.queued || pj.paused) lastMove = Date.now();
         $("prog").firstElementChild.style.width = `${Math.max(2, (done / total) * 100)}%`;
-        $("go").textContent = pj.queued
-          ? pj.ahead > 0
-            ? `排队中，前面 ${pj.ahead} 个`
-            : "排队中…"
-          : `服务端跑 ${done}/${total}`;
+        if (pj.state === "cancelled") {
+          // 排队时点了结束：没有结果，安静收场，别当报错
+          idMsg("已取消，这一场没跑", "");
+          cancelled = true;
+          break;
+        }
+        if (pj.paused) {
+          setPausedUI(true);
+          $("go").textContent = `已暂停 ${done}/${total}`;
+        } else {
+          setPausedUI(false);
+          $("go").textContent = pj.queued
+            ? pj.ahead > 0
+              ? `排队中，前面 ${pj.ahead} 个`
+              : "排队中…"
+            : `已跑 ${done}/${total}`;
+        }
         if (!pj.running) {
           if (pj.error) throw new Error(pj.error);
           j = pj.result;
@@ -823,16 +995,25 @@
         // 排队时不按场次算超时，只看「多久没动静」
         if (Date.now() - lastMove > 240000) throw new Error("跑太久了，先停下");
       }
-      if (!j || !j.ok) throw new Error((j && j.error) || "服务端没跑起来");
-      S.results = realToResults(j, rt0, S.umas);
-      S.raceIdx = 0;
-      S.runId = j.runId || null;
-      renderResults();
-      scrollToResults();
+      if (!j) {
+        // 取消 / 结束得太早（一场都没跑完）：没有结果可渲染，直接收尾
+        if (!cancelled && !S.results) idMsg("已经结束，还没有跑完的场次可以看", "");
+      } else {
+        if (!j.ok) throw new Error(j.error || "没跑起来");
+        S.results = realToResults(j, rt0, S.umas);
+        S.raceIdx = 0;
+        S.runId = j.runId || null;
+        renderResults();
+        scrollToResults();
+      }
     } catch (e) {
-      idMsg("服务端没跑起来：" + ((e && e.message) || "未知原因"), "err");
+      idMsg("没跑起来：" + ((e && e.message) || "未知原因"), "err");
     }
     S.busy = false;
+    S.paused = false;
+    S.jobId = null;
+    S.requested = 0;
+    showCtl(false, false);
     $("go").disabled = false;
     $("go").textContent = "跑起来";
     $("prog").style.display = "none";
@@ -842,6 +1023,7 @@
   async function runSim() {
     if (!S.umas.length) return;
 
+    const co = courseById(S.courseId);
     S.busy = true;
     $("go").disabled = true;
     $("go").textContent = "模拟中…";
@@ -880,6 +1062,7 @@
     }));
     const total = S.samples;
     const t0 = performance.now();
+    let lastYield = t0;
 
     for (let s = 0; s < total; s++) {
       const r = SIM.runRaceOnce(cfg, (Date.now() + s * 2654435761) >>> 0);
@@ -905,7 +1088,10 @@
           a.hpCurve = r.detail[i].hpCurve;
         }
       }
-      if (s % 3 === 0 || s === total - 1) {
+      /* 按时间让出主线程，而不是按场次：1000 场时每 3 场让一次会白等 300 多次，
+         每 60ms 让一次既保证界面不冻，又不拖慢总时长 */
+      if (performance.now() - lastYield > 60 || s === total - 1) {
+        lastYield = performance.now();
         $("prog").firstElementChild.style.width = ((s + 1) / total) * 100 + "%";
         await new Promise((r2) => setTimeout(r2, 0));
       }
@@ -937,7 +1123,13 @@
       };
     });
 
-    S.results = { stats, distance: acc[0].dist, samples: total, ms: performance.now() - t0 };
+    S.results = {
+      stats,
+      distance: acc[0].dist,
+      courseLabel: co ? `${co.trackName} ${co.distance}m ${co.surface === 2 ? "泥地" : "草地"}` : "",
+      samples: total,
+      ms: performance.now() - t0,
+    };
     renderResults();
     scrollToResults();
     S.busy = false;
@@ -992,6 +1184,8 @@
       distance: (j.course && j.course.distance) || 0,
       courseLabel: (j.course && j.course.label) || "",
       samples: j.raced,
+      requested: j.requested || j.raced || 0,
+      stopped: !!j.stopped,   // 中途「结束」：只跑了这么多场，不是完整样本
       ms: performance.now() - t0,
       firstRace: j.firstRace || [],
       races: j.races || [],             // 每场明细，支持逐场切换（老记录没有，退回 firstRace）
@@ -1007,8 +1201,6 @@
       roomName: j.roomName || "",
       roomPrefer: j.roomPrefer || "g1",
       instanceTrack: j.instanceTrack || "",
-      instanceTrackHit: j.instanceTrackHit !== false,
-      instanceNote: j.instanceNote || "",
       replays: j.replays || [],   // 回放引用（[{id,race,horses,distance}]），点开再取数据
     };
   }
@@ -1033,7 +1225,7 @@
       }
       const sub = [s.owner, tag].filter(Boolean).join(" · ");
       const popu = s.popularity
-        ? `<span class="badge" title="赛前人气顺位（服务端直给；由面板属性综合决定，智力/根性权重高，不是按粉丝数排）${s.fanCount ? `，粉丝 ${Number(s.fanCount).toLocaleString()}` : ""}">人气${s.popularity}</span>`
+        ? `<span class="badge" title="赛前人气顺位（由面板属性综合决定，智力/根性权重高，不是按粉丝数排）${s.fanCount ? `，粉丝 ${Number(s.fanCount).toLocaleString()}` : ""}">人气${s.popularity}</span>`
         : "";
       return (
         `<b>${esc(s.name)}</b>` +
@@ -1084,7 +1276,7 @@
             )
             .join("");
           const st = s.styleRequested
-            ? `<span class="skst" title="服务端回报的实际跑法">${styleCn(s.styleActual || s.styleRequested)}</span>`
+            ? `<span class="skst" title="实际跑法">${styleCn(s.styleActual || s.styleRequested)}</span>`
             : "";
           return `<div class="skacc ${open ? "on" : ""}" data-i="${i}">
             <button class="skhd">
@@ -1123,7 +1315,7 @@
         box.innerHTML = `
           <div class="tagline" style="font-weight:800;margin-bottom:6px;color:#e8447f">这次没有 NPC 补位</div>
           <div style="font-size:12px;color:#6b7488;line-height:1.9">
-            勾了「人不够时由服务器补 NPC」，但这个房服务端实际没补人（场上只有你提交的马）。<br>
+            勾了「人不够时由服务器补 NPC」，但这个房实际没补人（场上只有你提交的马）。<br>
             已经把这个房型记下来，下次会避开；换条赛道重跑就能看到 NPC 情报。
           </div>`;
         return;
@@ -1239,34 +1431,25 @@
     }
   }
 
-  /* 结果里的房型栏：这一场到底用的哪种房、赛场对不对得上。
-     练习房 = 赛场就是所选赛道；G1 / 自定义 = 8 号段，赛场可能不同，必须写明白。 */
+  /* 结果里的房型和已记录赛道。 */
   const ROOM_KIND_NAME = { practice: "练习房", g1: "G1", custom: "自定义房" };
   function renderRoomBox(R, seat) {
     const box = $("roomBox");
     if (!box) return;
     const kind = ROOM_KIND_NAME[R.roomKind] ? R.roomKind : "practice";
     const label = ROOM_KIND_NAME[kind] + (kind !== "practice" && R.roomName ? ` · ${R.roomName}` : "");
-    let where;
-    if (kind === "practice") {
-      where = `<span class="roommeta">赛场 <b>${esc(R.instanceTrack || "所选赛道")}</b> · 就是这条赛道</span>`;
-    } else if (!R.instanceTrack) {
-      where = `<span class="roommeta warn">赛场由服务器决定 · 距离和地面与所选一致</span>`;
-    } else if (R.instanceTrackHit) {
-      where = `<span class="roommeta">赛场 <b>${esc(R.instanceTrack)}</b> · 与所选一致</span>`;
-    } else {
-      where = `<span class="roommeta warn">实际赛场 <b>${esc(R.instanceTrack)}</b> · 与所选不同，距离和地面一致</span>`;
-    }
+    const where = R.instanceTrack || (kind === "practice" ? R.courseLabel : "");
     box.innerHTML = [
       `<span class="rbadge ${kind}">${esc(label)}</span>`,
-      where,
+      where ? `<span class="roommeta">赛场 <b>${esc(where)}</b></span>` : '<span class="roommeta">赛场未记录</span>',
       seat ? `<span class="roommeta">${esc(seat)}</span>` : "",
     ].join("");
     box.style.display = "";
   }
 
   function renderReal(R) {
-    const best = Math.max(...R.stats.map((s) => s.winRate), 0.01);
+    const rate = (s) => s.winRate;
+    const best = Math.max(...R.stats.map(rate), 0.01);
     const who = whoOf(dupSet(R.stats));
     const seat =
       R.people && R.partners !== undefined
@@ -1281,7 +1464,9 @@
           }`
         : "";
     // 头部只留「哪条赛道 + 几场」，房型和人数构成挪到下面那条信息栏，免得挤成一行看不清
-    $("resHead").textContent = `${R.courseLabel}　${R.samples} 场`;
+    $("resHead").textContent =
+      `${R.courseLabel}　${R.samples} 场` +
+      (R.stopped && R.requested > R.samples ? `（提前结束，原定 ${R.requested} 场）` : "");
     renderRoomBox(R, seat);
     $("chartBox").style.display = "none";
 
@@ -1313,7 +1498,7 @@
     } else if (R.real) {
       rpBox.style.display = "block";
       rpBox.innerHTML = S.replayOn
-        ? `<div class="rp-none">这次没录到回放（第一场就失败了，或者服务端还是旧进程没重启）</div>`
+        ? `<div class="rp-none">这次没录到回放（第一场就失败了）</div>`
         : `<div class="rp-none">这次没录回放。想看得在开跑前勾上「开跑时录回放」——数据存在本站，不占游戏存档位，也不用删上一个。</div>`;
     } else {
       rpBox.style.display = "none";
@@ -1324,7 +1509,7 @@
       <tbody>${R.stats
         .map(
           (s) => `<tr>
-          <td>${who(s)}<div class="bar"><i style="width:${(s.winRate / best) * 100}%"></i></div></td>
+          <td>${who(s)}<div class="bar"><i style="width:${(rate(s) / best) * 100}%"></i></div></td>
           <td class="win">${pct(s.winRate)}</td>
           <td>${pct(s.top3Rate)}</td>
           <td>${s.avgRank.toFixed(1)}</td>
@@ -1379,7 +1564,7 @@
       ? [`<div class="diag bad"><b>跑法没生效</b><span>${ignored
           .slice(0, 3)
           .map((s) => `${esc(s.name)} 发的是${styleCn(s.styleRequested)}、实际跑${styleCn(s.styleActual)}`)
-          .join("；")}　服务端按存档跑，改不动</span></div>`]
+          .join("；")}　会按存档里的跑法跑，改不动</span></div>`]
       : [];
 
     const diags = R.stats
@@ -1414,17 +1599,17 @@
     }
     $("chartBox").style.display = "block";
     $("firstRaceBox").style.display = "none";
-    $("skillBox").style.display = "none";
     $("npcBox").style.display = "none";     // 模拟跑没有 NPC 补位
     $("roomBox").style.display = "none";     // 模拟跑没有房型这回事
     $("replayBox").style.display = "none";   // 模拟跑没有同场逐帧数据，不给回放入口
+    renderSkillBox(R);                       // 模拟跑也有技能发动率，别把它藏起来
     const best = Math.max(...R.stats.map((s) => s.winRate));
     const avgSpurt = R.stats.reduce((a, s) => a + s.avgSpurt, 0) / R.stats.length;
 
-    $("resHead").innerHTML = `${R.distance}m　${R.samples} 场`;
+    $("resHead").innerHTML = `${R.courseLabel || `${R.distance}m`}　${R.samples} 场`;
 
     $("resTable").innerHTML = `
-      <thead><tr><th>马娘</th><th>胜率</th><th>马身</th><th>前三</th></tr></thead>
+      <thead><tr><th>马娘</th><th>胜率</th><th>马身</th><th>均时</th><th title="跑完剩下的体力，越接近 0 越说明耐力刚好卡住">余力</th><th title="末段平均速度（m/s），冲刺能力的直接读数">末段</th><th>前三</th></tr></thead>
       <tbody>${R.stats
         .slice()
         .sort((a, b) => a.avgMargin - b.avgMargin)
@@ -1432,7 +1617,10 @@
           (s) => `<tr>
           <td><b>${esc(s.name)}</b>${s.input && s.input.owner ? `<span class="owner">${esc(s.input.owner)}</span>` : ""}<div class="bar"><i style="width:${(s.winRate / Math.max(0.01, best)) * 100}%"></i></div></td>
           <td class="win">${pct(s.winRate)}</td>
-          <td>${s.avgMargin < 0.005 ? "—" : "+" + s.avgMargin.toFixed(2)}</td>
+          <td title="相对冠军的平均差，2.5 m/s 折算 1 马身">${s.avgMargin < 0.005 ? "—" : "+" + s.avgMargin.toFixed(2)}</td>
+          <td>${fmtT(s.avgTime)}</td>
+          <td>${Number.isFinite(s.avgHpLeft) && s.avgHpLeft > 0.5 ? Math.round(s.avgHpLeft) : "—"}</td>
+          <td>${s.avgSpurt ? s.avgSpurt.toFixed(2) : "—"}</td>
           <td>${pct(s.top3Rate)}</td>
         </tr>`,
         )
@@ -1485,9 +1673,48 @@
     $("resNote").style.display = "none";
   }
 
+  /* 马身差曲线：内核每 100m 采一个速度点，沿着赛程积分出累计用时，
+     和最快那匹相减再乘速度折算成马身。这是「对比」最直观的一张图 ——
+     光看速度曲线，几匹马差个 0.1m/s 全糊成一条线。 */
+  function gapSeries(R, colors) {
+    const CP = 100;
+    const n = Math.min(...R.stats.map((s) => (s.speedCurve || []).length));
+    if (!Number.isFinite(n) || n < 3) return [];
+    const cum = (s) => {
+      const out = [0];
+      for (let k = 1; k < n; k++) out.push(out[k - 1] + CP / Math.max(0.5, s.speedCurve[k]));
+      return out;
+    };
+    const base = R.stats.reduce((a, b) => (b.avgTime < a.avgTime ? b : a), R.stats[0]);
+    const cBase = cum(base);
+    return R.stats.map((s, i) => {
+      const c = cum(s);
+      const data = [];
+      for (let k = 0; k < n; k++) {
+        const dt = c[k] - cBase[k];
+        data.push(Math.max(0, (dt * Math.max(0.5, base.speedCurve[k])) / 2.5));
+      }
+      return { data, color: colors[i % colors.length] };
+    });
+  }
+
   function drawCharts(R) {
     const colors = ["#e8447f", "#2b6cf6", "#e08a00", "#7c4dff", "#12805c", "#c93b3b", "#0f9bb3", "#8a6d3b",
       "#d4439a", "#4a7c2f", "#7a4a1e", "#3b5bdb"];
+    // 图例：同图多线时没有它分不清哪条是谁
+    const lg = $("legend");
+    if (lg) {
+      lg.innerHTML = R.stats
+        .map((s, i) => `<span title="${esc(s.name)}"><i style="background:${colors[i % colors.length]}"></i>${esc(s.name)}</span>`)
+        .join("");
+      lg.style.display = R.stats.length > 1 ? "" : "none";
+    }
+    const gaps = gapSeries(R, colors);
+    const gapMax = gaps.length ? Math.max(...gaps.map((g) => Math.max(...g.data))) : 0;
+    const showGap = R.stats.length > 1 && gapMax > 0.05;
+    $("cvGap").style.display = showGap ? "block" : "none";
+    $("gapTag").style.display = showGap ? "block" : "none";
+    if (showGap) draw("cvGap", gaps, 1);
     draw("cvSpeed", R.stats.map((s, i) => ({ data: s.speedCurve, color: colors[i % colors.length] })), 0);
     draw("cvHp", R.stats.map((s, i) => ({ data: s.hpCurve, color: colors[i % colors.length] })), 1);
   }
@@ -1502,15 +1729,21 @@
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);
     const pad = { l: 30, r: 8, t: 8, b: 16 };
-    let maxV = 0, maxLen = 0;
+    let maxV = 0, minV = Infinity, maxLen = 0;
     series.forEach((s) => {
       maxLen = Math.max(maxLen, s.data.length);
-      s.data.forEach((v) => (maxV = Math.max(maxV, v)));
+      s.data.forEach((v) => {
+        if (v > maxV) maxV = v;
+        if (v > 0 && v < minV) minV = v;
+      });
     });
     if (!maxV || !maxLen) return;
+    /* 速度图（mode=0）把纵轴下限抬到曲线最低点以下：几匹马速度只差 1m/s，
+       从 0 起画全糊成一条线，抬起来才看得出分叉 */
+    const lo = !mode && Number.isFinite(minV) && maxV > minV * 1.5 ? minV * 0.88 : 0;
     maxV *= 1.06;
     const X = (i) => pad.l + (i / Math.max(1, maxLen - 1)) * (w - pad.l - pad.r);
-    const Y = (v) => h - pad.b - (v / maxV) * (h - pad.t - pad.b);
+    const Y = (v) => h - pad.b - ((v - lo) / Math.max(0.001, maxV - lo)) * (h - pad.t - pad.b);
 
     g.strokeStyle = "#eef1f7";
     g.lineWidth = 1;
@@ -1524,7 +1757,7 @@
     g.fillStyle = "#c3cad8";
     g.font = "9px system-ui";
     g.fillText(mode ? Math.round(maxV) : maxV.toFixed(1), 2, pad.t + 8);
-    g.fillText("0", 2, h - pad.b);
+    g.fillText(lo ? lo.toFixed(1) : "0", 2, h - pad.b);
 
     series.forEach((s) => {
       if (s.data.length < 2) return;
@@ -1591,7 +1824,7 @@
 
   /* ---------- 复制成文字（发群里用） ---------- */
   async function copyText(t) {
-    // 异步剪贴板，移动端浏览器也可用
+    // 正常路径：异步剪贴板。手机 QQ / 微信内置浏览器多半也能用
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(t);
@@ -1658,7 +1891,7 @@
         lines.push(`${String(i + 1).padStart(2, " ")}. ${s.name}${s.popularity ? `［人气${s.popularity}］` : ""}${s.owner ? `（${s.owner}）` : ""}　${bits.join("　")}`);
       });
     } else {
-      lines.push(`${R.distance}m　${R.samples} 场（马身对比，非实测）`);
+      lines.push(`${R.distance}m　${R.samples} 场（马身对比）`);
       R.stats
         .slice()
         .sort((a, b) => a.avgMargin - b.avgMargin)
@@ -1747,7 +1980,7 @@
     ctx.fillText("模拟跑", L + 84, 126);
     ctx.fillStyle = "#9aa2b8";
     ctx.font = `bold 22px ${SHARE_FONT}`;
-    ctx.fillText(real ? "简中服 · 练习赛实测" : "简中服 · 本地模拟（非实测）", L + 84, 158);
+    ctx.fillText(real ? "简中服 · 练习赛" : "简中服 · 本地模拟", L + 84, 158);
 
     const now = new Date();
     const p2 = (n) => String(n).padStart(2, "0");
@@ -1779,7 +2012,6 @@
     }
     if (real && R.roomKind && R.roomKind !== "practice") {
       sub += R.roomKind === "g1" && R.roomName ? ` · G1「${R.roomName}」` : " · 自定义房";
-      if (!R.instanceTrackHit) sub += "（赛场≠所选）";
     }
     ctx.fillStyle = "#6b7488";
     ctx.font = `22px ${SHARE_FONT}`;
@@ -1900,7 +2132,7 @@
     ctx.textAlign = "right";
     ctx.fillStyle = "#9aa2b8";
     ctx.font = `20px ${SHARE_FONT}`;
-    ctx.fillText(real ? "结果不入库 · 不下粉丝" : "本地算的马身，不是实测", Rt, 1256);
+    ctx.fillText(real ? "结果不入库 · 不下粉丝" : "本地算的马身", Rt, 1256);
 
     return cv;
   }
@@ -1932,6 +2164,23 @@
   }
 
   /* ---------- 启动 ---------- */
+  /* 场次滑条的提示与已选填充。放在这一层是因为 setMode 也要用 ——
+     之前写在 boot() 里，setMode 一调就 ReferenceError，整个 boot 从那里断掉，全页按钮都没绑上。 */
+  function sampHint() {
+    const r = $("sampRange");
+    if (!r) return;
+    const n = S.samples;
+    /* 两种模式的耗时差一个数量级，提示不能混着说：
+       练习赛一场约 1.2 秒（卡在游戏接口），本地内核一匹一场约 4 毫秒 */
+    const cost =
+      S.mode === "real"
+        ? `，约 ${Math.max(1, Math.round((n * 1.2) / 60))} 分钟`
+        : `，约 ${Math.max(1, Math.round(n * Math.max(1, S.umas.length) * 0.0045))} 秒`;
+    r.title = `${n} 场${cost}`;
+    // 滑条左侧已选部分涂粉，右侧留灰 —— 不然拖到一半看不出选了多少
+    r.style.setProperty("--fill", `${((n - 1) / 999) * 100}%`);
+  }
+
   function setMode(m) {
     S.mode = m === "sim" ? "sim" : "real";
     const real = S.mode === "real";
@@ -1942,6 +2191,7 @@
     $("laneLoss").closest("label").style.display = real ? "none" : "";
     S.results = null;
     idMsg("");
+    sampHint();
     renderUmas();
     renderResults();
   }
@@ -1965,6 +2215,7 @@
       S.codes = new Array(18).fill("");
       renderIdGrid();
       idMsg("");
+      clearCodeCache();
     };
 
     // 只有「马身对比」用得上：练习赛那边加人一律走搭档 ID，手填的马跑不了真
@@ -2014,14 +2265,47 @@
     $("rpNumRow").style.opacity = S.replayOn ? "1" : ".45";
     rpViewBind();
 
-    document.querySelectorAll("#samples button").forEach((b) => {
-      b.onclick = () => {
-        S.samples = +b.dataset.n;
-        document.querySelectorAll("#samples button").forEach((x) => x.classList.toggle("on", x === b));
-      };
-    });
+    /* 场次：滑条 1~1000 拖个大概，旁边数字手输补精度（1~1000 线性拖不准小值） */
+    const sRange = $("sampRange");
+    const sNum = $("sampNum");
+    const clampN = (v) => Math.max(1, Math.min(1000, Math.round(Number(v) || 1)));
+    S.samples = clampN(S.samples);
+    sRange.value = S.samples;
+    sNum.value = S.samples;
+    sRange.oninput = () => {
+      S.samples = clampN(sRange.value);
+      sNum.value = S.samples;
+      sampHint();
+    };
+    const syncFromNum = () => {
+      S.samples = clampN(sNum.value);
+      sRange.value = S.samples;
+      sNum.value = S.samples;
+      sampHint();
+    };
+    sNum.onchange = syncFromNum;
+    sNum.onblur = syncFromNum;
+    sampHint();
 
     $("go").onclick = run;
+
+    /* 暂停 / 继续：只切状态，服务端在两场之间生效（正在跑的那场不打断） */
+    $("pauseBtn").onclick = async () => {
+      if (!S.busy || !S.jobId) return;
+      const want = !S.paused;
+      $("pauseBtn").disabled = true;
+      const ok = await sendCtl(want ? "pause" : "resume");
+      if (ok) setPausedUI(want);
+      $("pauseBtn").disabled = false;
+    };
+
+    /* 结束：不跑剩下的场次，直接按「目前已经跑完的」出成绩 */
+    $("stopBtn").onclick = async () => {
+      if (!S.busy || !S.jobId) return;
+      $("stopBtn").disabled = true;
+      $("stopBtn").textContent = "收尾中";
+      await sendCtl("end");
+    };
     $("shareImg").onclick = openShare;
     $("shSave").onclick = saveShare;
     $("shClose").onclick = () => $("shMask").classList.remove("on");
@@ -2057,8 +2341,8 @@
     $("skSearch").oninput = (e) => renderSheet(e.target.value);
     rpBind();   // 第 1 场回放的播放器
 
-    /* 支持 ?codes=111111111,222222222 直接带码进来（分享/自测都方便）
-       加 &run=1 读完自动跑一场 */
+    /* 支持 ?codes=000000000,111111111 直接带码进来（分享/自测都方便）
+       加 &run=1 读完自动跑一场。没带参数就把上次填的码/阵容恢复出来 */
     const qs = new URLSearchParams(location.search);
     const pre = qs.get("codes");
     if (pre) {
@@ -2077,6 +2361,9 @@
           if (qs.get("run") && S.umas.length >= 1) run();
         }, 50);
       }
+    } else {
+      // 没带码：把上次填的带回来（本地优先，服务端那份更新就用服务端的）
+      restoreCodes().catch(() => {});
     }
 
     /* 历史战绩卡片已移除：不再按 #r= 载入，也不再拉列表 */
@@ -2130,7 +2417,7 @@
        rep.t[k]      = 第 k 帧时间（秒），采样约 0.5s 一帧
        rep.f[k][i]   = [前进距离, 速度, 体力, 被挡 0/1]
        rep.ev        = [{ t, si, id }] 技能发动点
-      帧里的马按「闸位 frame_order」排，不是提交顺序。服务端在 real-race.mjs
+     ⚠️ 帧里的马按「闸位 frame_order」排，不是提交顺序。服务端在 real-race.mjs
         里已经把 horses 按同一顺序重排过，所以 f[k][i] 直接对 horses[i]。 */
   const RP = {
     rep: null, meta: null,

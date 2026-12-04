@@ -124,7 +124,10 @@
     <div id="roomBox"></div>
     <table id="resTable"></table>
     <div id="chartBox" style="margin-top:14px">
-      <div class="tagline" style="margin-bottom:4px">速度</div>
+      <div class="legend" id="legend"></div>
+      <div class="tagline" style="margin-bottom:4px" id="gapTag">马身差<small style="font-weight:600">单场走势 · 相对最快的那匹，2.5m 算一马身</small></div>
+      <canvas id="cvGap"></canvas>
+      <div class="tagline" style="margin:10px 0 4px">速度</div>
       <canvas id="cvSpeed"></canvas>
       <div class="tagline" style="margin:10px 0 4px">体力</div>
       <canvas id="cvHp"></canvas>
@@ -142,11 +145,14 @@
 <div class="runbar">
   <div class="in">
     <div class="samples" id="samples">
-      <button data-n="10">10 场</button>
-      <button data-n="30">30</button>
-      <button data-n="100" class="on">100</button>
-      <button data-n="300">300</button>
+      <input type="range" id="sampRange" min="1" max="1000" step="1" value="100"
+             aria-label="跑的场次">
+      <input type="number" id="sampNum" class="num" min="1" max="1000" step="1" value="100"
+             inputmode="numeric" aria-label="场次数字">
+      <span class="unit">场</span>
     </div>
+    <button class="ctl" id="pauseBtn" hidden>暂停</button>
+    <button class="ctl stop" id="stopBtn" hidden>结束</button>
     <button class="go" id="go">跑起来</button>
   </div>
   <div class="prog" id="prog" style="display:none"><i></i></div>

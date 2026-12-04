@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * 回放数据：把一场 race_scenario 压成前端渲染用的精简 JSON
+ * 回放数据：把一场 race_scenario 压成前端渲染用的小 JSON
  *
- * 输出结构：
+ * 结构与 _tmp/proto-data.json 完全一致（proto 渲染器直接吃）：
  *   course  { id, distance, turn, laneMax, surface, weather, ground, season, segs[] }
  *   horses  [{ i, name, outfit, cardId, charaId, style, rank, frame, npc, owner, rankScore }]
  *   results [{ order, time, diff, style, delay }]        —— 按 scenario 索引 si 排
@@ -11,13 +11,12 @@
  *   t       [秒]                                          —— 184 帧
  *   f       [[距离, 横向车道, 速度, 体力, 被挡]]
  *
- * 帧里的马按 scenario 索引（= 闸位 frame_order 升序）排，horses[i] 与 f[k][i] 直接对齐。
+ * ⚠️ 帧里的马按 scenario 索引（= 闸位 frame_order 升序）排，horses[i] 与 f[k][i] 直接对齐。
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = path.join(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 
 let _courses = null;
 let _skillNames = null;
@@ -36,7 +35,9 @@ function courses() {
 
 function skillNames() {
   if (!_skillNames) {
-    // 优先使用中文技能名表（data/skillnames.json），未收录条目再回退到 vendor 日文/英文表。
+    // ⭐ 和结果页「技能发动率」用同一份中文表（data/skillnames.json）。
+    // vendor 那份是日文原名 + 英文名，之前直接取它的 [0]，回放里就冒出「左回り◎」这类日文。
+    // vendor 只作为兜底：中文表没有的新技能才用日文名，至少不是一串数字。
     const load = (rel) => {
       try {
         return JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
@@ -61,14 +62,14 @@ export function courseSegs(courseId, distance) {
   return segs.map((s) => ({ t: s.t, len: Math.max(1, s.b - s.a) }));
 }
 
-export function courseMeta(courseId, distance) {
+export function courseMeta(courseId, distance, surface) {
   const c = courses()[String(courseId)] || {};
   return {
     id: Number(courseId) || 0,
     distance: Number(distance) || Number(c.distance) || 2000,
     turn: Number(c.turn) || 1,
     laneMax: Number(c.laneMax) || 13500,
-    surface: Number(c.surface) || 1,
+    surface: Number(c.surface) || Number(surface) || 1,
     segs: courseSegs(courseId, distance),
   };
 }
@@ -87,7 +88,8 @@ function skillNameOf(id) {
 }
 
 /* 马娘名表（data/umas.json：{ charaId: { name:[中文名], outfits:{ cardId: "[服装]" } } }）
-   服务器补位的 NPC 没有提交 entry，但原始数据带 chara_id / card_id，可按表还原具体马娘名称。 */
+   服务器补的 NPC 没有 entry，但 raw 里照样带 chara_id / card_id，能翻出它是谁。
+   之前统一叫 NPC1/NPC2，回放里十匹一模一样的"NPC3"，谁是谁全看不出来。 */
 function umas() {
   if (!_umas) {
     try {
@@ -117,9 +119,9 @@ function umaNameOf(cardId, charaId) {
  * @param {number} p.courseId
  * @param {object} p.cond        { weather, ground, season }
  */
-export function buildReplayData({ sc, order, raw, entries, courseId, cond }) {
+export function buildReplayData({ sc, order, raw, entries, courseId, courseDistance, courseSurface, cond }) {
   const course = {
-    ...courseMeta(courseId),
+    ...courseMeta(courseId, courseDistance, courseSurface),
     weather: Number(cond?.weather) || 1,
     ground: Number(cond?.ground) || 1,
     season: Number(cond?.season) || 1,
@@ -169,7 +171,7 @@ export function buildReplayData({ sc, order, raw, entries, courseId, cond }) {
       // 追比 / 温存：事件次数，回放渲染据此高亮与汇总
       compete: competeFight,        // 终盘追比（COMPETE_FIGHT，仅终盘段）
       conserve: conserveKeep,       // 进入持久力温存（STAMINA_KEEP）
-      // 服务器补的 NPC 没有马主，trainer_name 里的数字不是人名
+      // 服务器补的 NPC 没有马主，别把 trainer_name 里那串数字当人名显示
       owner: e ? String(e.owner || '') : '',
       rankScore,
       isPartner: !!e?.isPartner,
@@ -180,7 +182,7 @@ export function buildReplayData({ sc, order, raw, entries, courseId, cond }) {
     };
   });
 
-  // 只保留这一场真正发动过的技能名（表很小，只留发动过的以免塞进全部 2284 条）
+  // 只保留这一场真正发动过的技能名（表很小，别把 2284 条全塞进去）
   const skills = {};
   for (const e of sc.events || []) {
     if (e.type !== 3) continue;

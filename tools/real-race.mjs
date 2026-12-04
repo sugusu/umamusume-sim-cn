@@ -6,8 +6,6 @@
  * 每匹马的名次/时间/着差/被挡帧数 全部来自服务端，不是本地仿真
  */
 import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { connect } from './_session.mjs';
 import { decodeScenario, EVENT_TYPE } from './scenario.mjs';
 import { buildReplayData } from './replay-data.mjs';
@@ -22,25 +20,24 @@ function modeNumber(arr) {
   for (const [k, n] of m) if (n > bn) { bn = n; best = k; }
   return best;
 }
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') + path.sep;
+const ROOT = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const INSTANCES = JSON.parse(fs.readFileSync(`${ROOT}data/race-instances.json`, 'utf8'));
 /** 课程元数据（id → 距离/地面/赛场），由 tools/gen-courses.mjs 从模拟器课程表导出。
  *  不直接 import dist/sim.mjs：那个包会拖慢 web 服务启动，这里只要三个字段。 */
 const COURSES = JSON.parse(fs.readFileSync(`${ROOT}data/courses.json`, 'utf8'));
 
-/* 8 号段「自定义对战」通用补位池（2026-11-28 全量实测）
+/* ⭐ 8 号段「自定义对战」通用补位池（2026-11-28 全量实测）
  *   来源：data/npcfill-8xx.json（tools/scan-8xx.mjs 断点续跑产物）
  *   实测：169 间全部能开房、全部补 NPC；9/12/16 人都补满，18 人一律 205。
  *   用途：练习房里挑不到补位房的赛道（中山 2000 等），按「距离 + 地面」落到这一族兜底。
- *    两条硬边界：
+ *   ⚠️ 两条硬边界：
  *     1) 上限 16 人 —— 18 人场一律不用这一族；
- *     2) 游戏数据里没有赛场字段，只能保证「同距离同地面」，不能保证是用户点的那条赛道。
- *       同一距离/地面也可能有多间（每间对应一个固定赛场），这里固定取编号最小的那间，
- *       保证同一课程每次都跑同一条赛道（结果可复现），而不是随机跳。 */
+ *     2) 补位只使用所选赛道，按实际 courseId 精确匹配。
+ *        同类同场房按编号取第一间，保证结果可复现。 */
 export const CUSTOM_ROOM_MAX = 16;
-/** 兜底房分两族：
+/** 兜底房分两族（这就是界面上的「G1 / 通用房」）：
  *  g1     = G1 房（皐月賞、有馬記念…共 35 间），一房固定一场，**赛场是确定的**
- *  custom = トレーナーズC（通用条件房，134 间），按「距离 + 地面」铺开，**赛场未知**
+ *  custom = トレーナーズC（通用条件房，134 间），新版房表附实际赛道 ID
  *  两族合起来覆盖 28 种距离/地面组合，只有 2500m 泥地没有房。 */
 const CUSTOM_POOL = new Map(); // "距离/地面" -> [{id,name,distance,ground,kind}...]
 try {
@@ -50,7 +47,7 @@ try {
     const k = `${r.distance}/${r.ground === 'TURF' ? 1 : 2}`;
     if (!CUSTOM_POOL.has(k)) CUSTOM_POOL.set(k, []);
     CUSTOM_POOL.get(k).push({
-      id: r.id, name: r.name, distance: r.distance, ground: r.ground,
+      id: r.id, name: r.name, distance: r.distance, ground: r.ground, courseId: Number(r.courseId) || 0,
       kind: r.name === 'トレーナーズC' ? 'custom' : 'g1',
     });
   }
@@ -59,10 +56,18 @@ try {
 
 const courseMetaOf = (courseId) => COURSES.find((c) => Number(c.id) === Number(courseId));
 
-/* G1 房的固定赛场（手工维护，只有这些确定）。トレーナーズC 没赛场字段，不在表里。
-   作用：兜底时优先挑「赛场正好是用户选的那条」的房，挑不到再用同距离同地面的其它房。 */
+/* 老房表只有手工维护的 G1 场地。一个场地有多种布局时，无法据此确认是哪条赛道。 */
 let CUSTOM_VENUE = {};
 try { CUSTOM_VENUE = JSON.parse(fs.readFileSync(`${ROOT}data/custom-venues.json`, 'utf8')); } catch { /* 没有就只按距离/地面挑 */ }
+
+function fixedRoomCourse(room) {
+  if (room.courseId) return courseMetaOf(room.courseId);
+  const track = Number(CUSTOM_VENUE[String(room.id)]);
+  if (!track) return null;
+  const surface = room.ground === 'TURF' ? 1 : 2;
+  const courses = COURSES.filter((c) => Number(c.track) === track && Number(c.distance) === Number(room.distance) && Number(c.surface) === surface);
+  return courses.length === 1 ? courses[0] : null;
+}
 
 /* 赛事中文名：游戏里是日文原名，界面上不能出现日文，这里统一翻译。
    没收录的原样回退（不会因为漏一条就显示空白）。 */
@@ -106,7 +111,7 @@ const G1_CN = {
 };
 export const raceNameCn = (jp) => G1_CN[jp] || jp;
 
-/** 这条课程背后可用的兜底房（空数组 = 这条赛道没救，例如 2500m 泥地） */
+/** 同距离、同地面的候选索引，开房前还要核对实际赛道。 */
 export function customRoomsFor(courseId) {
   const meta = courseMetaOf(courseId);
   if (!meta) return [];
@@ -120,19 +125,14 @@ export function g1RoomList() {
   const out = [];
   for (const p of [...CUSTOM_POOL.values()].flat()) {
     if (p.kind !== 'g1') continue;
-    const track = Number(CUSTOM_VENUE[String(p.id)]) || 0;
-    if (!track) continue;
-    const surface = p.ground === 'TURF' ? 1 : 2;
-    const course = COURSES.find(
-      (c) => Number(c.track) === track && Number(c.distance) === Number(p.distance) && Number(c.surface) === surface,
-    );
+    const course = fixedRoomCourse(p);
     if (!course) continue;
     out.push({
       instance: p.id,
       name: raceNameCn(p.name),
-      track,
+      track: Number(course.track),
       distance: Number(p.distance),
-      surface,
+      surface: Number(course.surface),
       courseId: Number(course.id),
     });
   }
@@ -141,61 +141,52 @@ export function g1RoomList() {
 
 export const findG1Room = (id) => g1RoomList().find((r) => Number(r.instance) === Number(id)) || null;
 
-/** 兜底房清单（给界面展示用）：这条赛道、这个人数各自能挑到哪几间 */
+/** 给定人数下，所选赛道可用的 G1 和自定义补位房。 */
 export function customRoomOptions(courseId, people = 9) {
   const want = Math.max(9, Math.min(18, Number(people) || 9));
-  const meta = courseMetaOf(courseId);
   const okPeople = want <= CUSTOM_ROOM_MAX;
   const list = okPeople ? customRoomsFor(courseId) : [];
-  return list.map((p) => ({
-    id: p.id,
-    name: raceNameCn(p.name),
-    kind: p.kind,
-    track: Number(CUSTOM_VENUE[String(p.id)]) || 0,   // 0 = 赛场未知（通用房都没有）
-    trackHit: meta ? Number(CUSTOM_VENUE[String(p.id)]) === Number(meta.track) : false,
-  }));
+  return list.flatMap((p) => {
+    const course = fixedRoomCourse(p);
+    if (Number(course?.id) !== Number(courseId)) return [];
+    return {
+      id: p.id,
+      name: raceNameCn(p.name),
+      kind: p.kind,
+      track: Number(course.track),
+      courseId: Number(course.id),
+      trackHit: true,
+    };
+  });
 }
 
-/** 8 号段房：同距离同地面、16 人以内、实测会补。挑不到返回 null。
+/** 8 号段房：所选赛道、16 人以内、实测会补。挑不到返回 null。
  *  prefer 就是界面上那两个按钮：
- *    g1     = G1（默认）：优先挑赛场正好对上的G1 房，没有G1 房就用自定义房
- *    custom = 自定义：跳过G1 房直接用トレーナーズC；这一族没有房才退G1 房
+ *    g1     = G1（默认）：先挑同赛道 G1 房，再挑同赛道自定义房
+ *    custom = 自定义：先挑同赛道自定义房，再挑同赛道 G1 房
  *  同一族里按编号最小取，保证同一课程每次跑同一条赛道（结果可复现），不会随机跳。 */
 export function pickCustomInstance(courseId, people = 9, { prefer = 'g1' } = {}) {
-  const want = Math.max(9, Math.min(18, Number(people) || 9));
-  if (want > CUSTOM_ROOM_MAX) return null; // 18 人这一族坐不下，硬试只会 205
-  const meta = courseMetaOf(courseId);
-  const pool = customRoomsFor(courseId);
-  if (!pool.length) return null;
-  const g1 = pool.filter((p) => p.kind === 'g1');
-  const cu = pool.filter((p) => p.kind === 'custom');
-  const hit = (arr) => (meta ? arr.find((p) => Number(CUSTOM_VENUE[String(p.id)]) === Number(meta.track)) : null);
-  let pick = null;
-  let hitTrack = false;
-  if (prefer === 'custom') {
-    pick = cu[0] || hit(g1) || g1[0] || null;
-    hitTrack = !!hit(g1) && !cu[0];
-  } else {
-    pick = hit(g1) || g1[0] || cu[0] || null;
-    hitTrack = !!hit(g1);
-  }
+  const pool = customRoomOptions(courseId, people);
+  const pick = pool.find((p) => p.kind === prefer) || pool[0];
   if (!pick) return null;
   return {
     instance: pick.id,
     npc: 0,
     entry: CUSTOM_ROOM_MAX,
     custom: true,          // 标记：这一族没有 deck 号，补位能力看实测
-    customName: raceNameCn(pick.name),
+    customName: pick.name,
     roomKind: pick.kind,   // 'g1' = G1 房，'custom' = 通用房（トレーナーズC）
-    customTrack: Number(CUSTOM_VENUE[String(pick.id)]) || 0, // 0 = 赛场未知
-    customTrackHit: hitTrack,                                // 赛场是否正好命中
+    customTrack: pick.track,
+    customCourseId: pick.courseId,
+    customTrackHit: true,
   };
 }
 
-/* 谁会被服务器补 NPC（2026-11-19 晚逐族实测，**别只看 npc≠0，也别只看 ≥1000**）：
- *   实测「会补」的 deck：1001、1002、1005、1006、1007、1103：会补
- *   实测「不补」的 deck：1008、1009、1010、1014、1015、2000、2001、2012、630xxx、101~501、0
- *    为什么以前看着像"都对"：`npc>=1000` 把 1008~1015、2000、630xxx 一网打尽，
+/* ⭐ 谁会被服务器补 NPC（2026-11-19 晚逐族实测，**别只看 npc≠0，也别只看 ≥1000**）：
+ *   实测「会补」的 deck：1001 ✅ / 1002 ✅ / 1005 ✅ / 1006 ✅ / 1007 ✅ / 1103 ✅
+ *   实测「不补」的 deck：1008 ❌ / 1009 ❌ / 1010 ❌ / 1014 ❌ / 1015 ❌ /
+ *                        2000 ❌ / 2001 ❌ / 2012 ❌ / 630xxx ❌ / 101~501 ❌ / 0 ❌
+ *   ⚠️ 为什么以前看着像"都对"：`npc>=1000` 把 1008~1015、2000、630xxx 一网打尽，
  *      其中 2012（川崎 2100m）根本不补 → 勾了却"没有 NPC"，用户以为功能坏了。
  *   做法：白名单 + 运行期实测纠正（data/npcfill-probe.json 记 bad/good instance）。
  *   deck 1001~1007 是练习房常规阵容，补的人数 = 请求里的 entry_num（不是房型 entry）。 */
@@ -209,6 +200,9 @@ export function setNpcProbe(p = {}) {
 }
 export const npcProbe = () => ({ good: [...PROBE.good], bad: [...PROBE.bad] });
 
+// 8 号段也可能出现在练习房表里，补位只能走已确认赛道和容量的房表。
+const isCustomRoomId = (inst) => /^8\d{5}$/.test(String(inst.instance));
+
 /** 赛道 → 可用 race_instance_id
  *  instance.entry 只是「这个房间最多坐几人」，实际人数由请求里的 entry_num 决定。
  *  npcFill=true 时优先挑「服务器真的会补 NPC」的赛程。
@@ -216,32 +210,18 @@ export const npcProbe = () => ({ good: [...PROBE.good], bad: [...PROBE.bad] });
 export function pickInstance(courseId, people = 9, { npcFill = false, roomPrefer = 'g1' } = {}) {
   const want = Math.max(9, Math.min(18, Number(people) || 9));
   const list = INSTANCES[String(courseId)] || [];
-  // 界面上点名要「自定义」房 → 直接用 8 号段的トレーナーズC，不掺练习房
-  if (npcFill && roomPrefer === 'custom') {
-    const uni = pickCustomInstance(courseId, want, { prefer: 'custom' });
-    if (uni && uni.roomKind === 'custom') return uni;
-  }
-  let ok = list.filter((x) => x.entry >= want);
-  if (!ok.length) {
-    // 连座位都挑不到：勾了补位就走 8 号段，没勾就报错
-    return npcFill ? pickCustomInstance(courseId, want, { prefer: roomPrefer }) : null;
-  }
-  if (npcFill) {
-    const fillable = ok.filter(serverFillsNpc);
-    if (fillable.length) ok = fillable;
-    else {
-      // 这间赛道的练习房一个都不补（中山 2000 这类）→ 落到 8 号段
-      const uni = pickCustomInstance(courseId, want, { prefer: roomPrefer });
-      if (uni) return uni;
-    }
-  }
+  const custom = npcFill ? pickCustomInstance(courseId, want, { prefer: roomPrefer }) : null;
+  if (roomPrefer === 'custom' && custom?.roomKind === 'custom') return custom;
+  const ok = list.filter((x) => {
+    if (x.entry < want) return false;
+    if (npcFill) return !isCustomRoomId(x) && serverFillsNpc(x);
+    return want <= CUSTOM_ROOM_MAX || !isCustomRoomId(x);
+  });
   ok.sort((a, b) => {
-    const s = (x) =>
-      (npcFill ? serverFillsNpc(x) ? 0 : 1000 : x.date === 0 && x.npc === 0 ? 0 : 1000) +
-      (x.entry - want) * 10;
+    const s = (x) => (npcFill || (x.date === 0 && x.npc === 0) ? 0 : 1000) + (x.entry - want) * 10;
     return s(a) - s(b) || a.instance - b.instance;
   });
-  return ok[0];
+  return ok[0] ?? custom;
 }
 
 /** 这个房型服务器会不会替我们把空位补成 NPC（白名单 + 实测覆盖） */
@@ -253,65 +233,39 @@ export function serverFillsNpc(inst) {
   return NPC_FILL_DECKS.has(Number(inst?.npc));
 }
 
-/** 这条赛道、这个人数，能不能靠服务器补 NPC。
- * 只有 deck ≥ 1000 的房型会补，而且房型本身要坐得下 people 匹。
- *  实测 105 条赛道里有 11 条完全没有这种房型（中山 2000m 就在里面），
- *  16 人只剩 37 条赛道可选、18 人只剩 17 条 —— 所以调用方必须处理"补不了"的情况，
- *  不能像以前那样静默退回「拿账号里的马凑」。 */
+/** 这条赛道和人数是否有实际可用的服务器补位房。 */
 export function canNpcFill(courseId, people = 9, { roomPrefer = 'g1' } = {}) {
-  const want = Math.max(9, Math.min(18, Number(people) || 9));
-  const list = INSTANCES[String(courseId)] || [];
-  if (list.some((x) => serverFillsNpc(x) && x.entry >= want)) return true;
-  return !!pickCustomInstance(courseId, want, { prefer: roomPrefer }); // 兜底房
+  return !!pickInstance(courseId, people, { npcFill: true, roomPrefer });
 }
 
 /** 列出能补 NPC 的赛道（供前端提前提示，不用等提交才报错） */
 export function npcFillCourseIds(people = 9, { roomPrefer = 'g1' } = {}) {
-  const want = Math.max(9, Math.min(18, Number(people) || 9));
-  const ids = new Set(
-    Object.keys(INSTANCES)
-      .filter((cid) => INSTANCES[cid].some((x) => serverFillsNpc(x) && x.entry >= want))
-      .map(Number),
-  );
-  // 练习房挑不到的，按「距离/地面」用 8 号段兜底（18 人这一族进不来）
-  if (want <= CUSTOM_ROOM_MAX) {
-    for (const c of COURSES) if (pickCustomInstance(c.id, want, { prefer: roomPrefer })) ids.add(Number(c.id));
-  }
-  return [...ids].sort((a, b) => a - b);
+  return COURSES.filter((course) => canNpcFill(course.id, people, { roomPrefer }))
+    .map((course) => Number(course.id)).sort((a, b) => a - b);
 }
 
 /** 这条赛道有几个练习房补位房（0 = 只能走兜底房，界面要提前说） */
 export function practiceFillCount(courseId, people = 9) {
   const want = Math.max(9, Math.min(18, Number(people) || 9));
-  return (INSTANCES[String(courseId)] || []).filter((x) => serverFillsNpc(x) && x.entry >= want).length;
+  return (INSTANCES[String(courseId)] || []).filter((x) => !isCustomRoomId(x) && serverFillsNpc(x) && x.entry >= want).length;
 }
 
 /** 练习房本身就能补位的赛道（不依赖 8 号段兜底房，赛场一定正确） */
 export function practiceFillCourseIds(people = 9) {
-  const want = Math.max(9, Math.min(18, Number(people) || 9));
   return Object.keys(INSTANCES)
-    .filter((cid) => INSTANCES[cid].some((x) => serverFillsNpc(x) && x.entry >= want))
+    .filter((cid) => practiceFillCount(cid, people) > 0)
     .map(Number)
     .sort((a, b) => a - b);
 }
 
-/** 这场就是开在「所选赛道」上的那些课程：练习房能跑，或者 8 号段里正好有赛场对得上的G1 房。
- *  界面上「本场 / 换场」这两个标记就靠它区分，别只按"有没有练习房"判。 */
+/** 预览必须跟实际选房走同一条路径，包括用户点名的房型偏好。 */
 export function sameTrackCourseIds(people = 9, { roomPrefer = 'g1' } = {}) {
-  const want = Math.max(9, Math.min(18, Number(people) || 9));
-  const ids = new Set(practiceFillCourseIds(want));
-  if (roomPrefer !== 'custom' && want <= CUSTOM_ROOM_MAX) {
-    for (const c of COURSES) {
-      if (ids.has(Number(c.id))) continue;
-      if (customRoomOptions(c.id, want).some((r) => r.trackHit)) ids.add(Number(c.id));
-    }
-  }
-  return [...ids].sort((a, b) => a - b);
+  return npcFillCourseIds(people, { roomPrefer });
 }
 
 /* 同一马娘同场上限 = 5（practice_race/same_chara_num_max）。
    实测：同一张卡 5 匹 OK，第 6 匹 race_start 返 205。
-    102 表示「参赛构成不合法」，不是同卡超限。常见成因：
+   ⚠️ 别把 102 当成同卡超限：102 是「参赛构成不合法」，最常见的成因是
    同一匹马被填了两次（练习搭档列表里同一个人同一匹马重复登记过）。 */
 export const SAME_CHARA_MAX = 5;
 
@@ -434,7 +388,7 @@ export async function runOneReal(c, entries, opts) {
 
   if (!sc) return { ok: false, error: 'scenario 解码失败' };
 
-  /* 关键：race_scenario 里的马是按【闸位 frame_order】排的，不是按我们传的
+  /* ⭐ 关键：race_scenario 里的马是按【闸位 frame_order】排的，不是按我们传的
      entry 顺序（也不是 race_horse_data_array 的顺序）。直接用 i 索引会让
      成绩/被挡/冲刺全部张冠李戴——2026-11-17 踩过：speed 1629 的马被算成第 6。
      对齐方式：把 data 数组按 frame_order 升序排，第 k 个就是 scenario 的第 k 匹。 */
@@ -555,7 +509,7 @@ export async function runOneReal(c, entries, opts) {
   });
 
   /* 回放数据（只有调用方明确要时才构造：一次跑 100 场默认只留第 1 场）。
-      帧里的马按 scenario 索引 si 排（= frame_order 升序），不是 entries 顺序，
+     ⚠️ 帧里的马按 scenario 索引 si 排（= frame_order 升序），不是 entries 顺序，
      所以 horses 也按 order[] 重排，做到「frames[k].h[i] ↔ horses[i]」直接对齐。 */
   let replay = null;
   if (opts.replay) {
@@ -566,6 +520,8 @@ export async function runOneReal(c, entries, opts) {
         raw,
         entries,
         courseId: opts.courseId,
+        courseDistance: opts.courseDistance,
+        courseSurface: opts.courseSurface,
         cond: { weather: opts.weather, ground: opts.ground, season: opts.season },
       });
       // 兼容老字段：渲染器用 course/events/f，旧曲线播放器用 ev
@@ -590,7 +546,7 @@ export async function runOneReal(c, entries, opts) {
 }
 
 /* NPC 补位统计（每场一份）：各跑法人数 + 评分（五项合计）的平均/最高/最低。
-    NPC 阵容每场都重抽，「各场」统计互不相同，不能把多场混成一个阵容。 */
+   ⚠️ NPC 阵容每场都重抽，所以「各场」统计天然不一样，别把多场混成一个"阵容"。 */
 export const STYLE_CN = { 1: '逃', 2: '先', 3: '差', 4: '追' };
 
 export function summarizeNpc(horses) {

@@ -1,5 +1,5 @@
 /**
- * 赛马娘简中模拟跑 —— 入口
+ * 简中服赛马娘模拟跑 —— 入口
  *
  * 物理与技能判定来自 uma-skill-tools（alpha123 / pecan，GPL-3.0），
  * 赛道、技能、马娘数据来自 mikumifa/uma-tools 的简中服版本。
@@ -355,7 +355,7 @@ export interface CourseInfo {
   surface: number;      // 1 草地 2 泥地
   track: number;        // 10001 起
   turn: number;         // 1 右 2 左 3 直
-  course: number;       // 1 内 2 外
+  course: number;       // 1 无内外 2 内 3 外 4 外→内
   laneMax: number;
   corners: number;
   upSlopes: number;

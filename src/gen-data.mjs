@@ -17,7 +17,9 @@ const umas = J("data/umas.json");
 
 const SURFACE = { 1: "草地", 2: "泥地" };
 const TURN = { 1: "右", 2: "左", 3: "直" };
-const COURSE = { 1: "内", 2: "外" };
+/* 游戏 course 字段：1 = 无内外（该场只有一条圈），2 = 内圈，3 = 外圈，4 = 外→内
+ * 旧值把 1 当内、2 当外，等于把所有赛道的内外都说反了（阪神 1400 实际是内圈，却显示成外圈）*/
+const COURSE = { 1: "", 2: "内", 3: "外", 4: "外→内" };
 
 const courseList = courses.map((c) => {
   const tn = trackNames[String(c.track)] || [];
